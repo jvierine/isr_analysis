@@ -204,7 +204,7 @@ def avg_range_doppler_spectra(dirname="$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_2023
                 continue
 
             T_sys,T_sys2=estimate_tsys(tmm,sid,key,d_il,z_echo)
-            print("fouind %d pulses in %s T_sys %1.0f K"%(keyi,lp_index,channel,T_sys))
+            print("fouind %d pulses in %s T_sys %1.0f K"%(keyi,lp_idx,channel,T_sys))
 
             noise0=tmm[sid[key]]["noise0"]
             noise1=tmm[sid[key]]["noise1"]
