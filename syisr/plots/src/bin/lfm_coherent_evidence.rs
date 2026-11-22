@@ -16,6 +16,7 @@ fn line(p: &mut Panel, pts: Vec<[f64; 2]>, color: &str, dash: bool) {
 fn main() -> Result<()> {
     let a: Vec<_> = std::env::args().collect();
     let root = Path::new(&a[1]);
+    let cap14 = a.iter().any(|s| s == "cap14");
     let out = Path::new(&a[2]);
     std::fs::create_dir_all(out)?;
     let h = hdf5::File::open(root.join("apparent_density.h5"))?;
@@ -36,7 +37,11 @@ fn main() -> Result<()> {
     f.font_pt = 8.;
     f.latex.cache = out.join("latex-cache");
     let palette = ColorMap::storm();
-    let sc = f.scale(Scale::new([10., 17.], Normalization::Linear, palette)?);
+    let sc = f.scale(Scale::new(
+        [10., if cap14 { 14. } else { 17. }],
+        Normalization::Linear,
+        palette,
+    )?);
     let mut ax = Axes::new(
         [300., 450.],
         [20., 60.],
@@ -106,7 +111,11 @@ fn main() -> Result<()> {
         Rect::new(177., 8., 2., 55.),
         sc,
         "$\\log_{10} N_{e,app}$ (m$^{-3}$)",
-        vec![10., 12., 14., 16.],
+        if cap14 {
+            vec![10., 11., 12., 13., 14.]
+        } else {
+            vec![10., 12., 14., 16.]
+        },
     ));
     let mut ax = Axes::new(
         [11.75, 13.75],
@@ -207,7 +216,15 @@ fn main() -> Result<()> {
     line(&mut p, vec![[11.75, 1.], [13.75, 1.]], "#777777", true);
     p.label_at("(d)", [11.86, 1.17]);
     f.panels.push(p);
-    f.save(out.join("coherent_evidence.pdf"))?;
-    f.save(out.join("coherent_evidence.png"))?;
+    f.save(out.join(if cap14 {
+        "coherent_evidence_cap14.pdf"
+    } else {
+        "coherent_evidence.pdf"
+    }))?;
+    f.save(out.join(if cap14 {
+        "coherent_evidence_cap14.png"
+    } else {
+        "coherent_evidence.png"
+    }))?;
     Ok(())
 }
