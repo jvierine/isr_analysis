@@ -65,3 +65,25 @@ source location or exclude delayed leakage and sidelobes. The next discriminant
 is a finite-beam magnetized thermal-plus-coherent spectral/voltage comparison,
 with independent pulses withheld, and a contemporaneous ionosonde/plasma-line
 anchor or documented L2 calibration.
+
+## Background-equalized revision of Memo81
+
+`fit_background_gains.py ROOT GEOMETRY` fits one constant positive density
+multiplier per supported beam against the zenith background at matching
+geodetic height and UTC. The premise is no horizontal gradient in the selected
+undisturbed F region; it is not an independent hardware-gain measurement or
+evidence that physical horizontal gradients are absent. Zenith remains fixed,
+retaining the absolute L2/IRI anchor and all vertical/time evolution.
+Fit11:00–11:30UTC; quiet holdout11:30–11:45UTC; event times excluded entirely.
+Both interpolation neighbors must pass the documented pulse,SEM,SNR and
+3degree perpendicularity screens. Unsupported beam9 retains its prior factor1,
+is explicitly flagged, and has no fitted uncertainty interval.
+
+`background_equalized.h5` retains original/corrected signed maps, native and
+matched sample selections, working SEM, block factor stability, residual fields,
+and before/aftereast/north slope diagnostics. No altitude/time-dependent
+flattening is applied. The original common-calibration HDF5 remains unchanged.
+Run `verify_background_gains.py` to check robust synthetic recovery, signed I/O,
+constant factors, untouched zenith/unsupportedbeam9 and disjoint fit/holdout.
+Use `background_gains.slurm` on Sanya. The native atlas accepts this HDF5 and
+optional `before`; `lfm_background_diagnostics` renders the matched quiet test.
