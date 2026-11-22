@@ -22,11 +22,15 @@ fn main() -> Result<()> {
     let a: Vec<_> = std::env::args().collect();
     let h = hdf5::File::open(&a[1])?;
     let out = Path::new(&a[2]);
+    let background = h
+        .group("beam_043.0_60.0")?
+        .link_exists("background_equalized_Ne_m3");
+    let before = a.iter().any(|x| x == "before");
     fs::create_dir_all(out)?;
     let mut names: Vec<_> = h
         .member_names()?
         .into_iter()
-        .filter(|k| k.starts_with("beam_"))
+        .filter(|k| k.starts_with("beam_") && h.group(k).is_ok())
         .collect();
     names.sort();
     ensure!(names.len() == 11, "expected all11beams");
@@ -46,7 +50,18 @@ fn main() -> Result<()> {
         let g = h.group(name)?;
         let t = v(&g, "time_unix_s")?;
         let z = v(&g, "altitude_km")?;
-        let ne = v(&g, "common_calibration_Ne_m3")?;
+        let ne = v(
+            &g,
+            if background {
+                if before {
+                    "before_Ne_m3"
+                } else {
+                    "background_equalized_Ne_m3"
+                }
+            } else {
+                "common_calibration_Ne_m3"
+            },
+        )?;
         let nt = t.len();
         let nz = z.len();
         let x: Vec<_> = t.iter().map(|t| (t - 1772323200.) / 3600.).collect();
@@ -112,7 +127,17 @@ fn main() -> Result<()> {
         let az = g.attr("azimuth_deg")?.read_scalar::<f64>()?;
         let el = g.attr("elevation_deg")?.read_scalar::<f64>()?;
         p.label_at(
-            format!("{}: ${:.0}^\\circ$, ${:.0}^\\circ$", i + 1, az, el),
+            format!(
+                "{}{}: ${:.0}^\\circ$, ${:.0}^\\circ$",
+                i + 1,
+                if background && g.attr("supported")?.read_scalar::<i64>()? == 0 {
+                    "$^\\dagger$"
+                } else {
+                    ""
+                },
+                az,
+                el
+            ),
             [12.75, 855.],
         )
         .color = "#ffffff".into();
@@ -130,8 +155,17 @@ fn main() -> Result<()> {
     let mut label = Label::new("Nominal altitude (km)", 4., 175.);
     label.rotation = -90.;
     f.labels.push(label);
-    f.save(out.join("all_beams_apparent_density.pdf"))?;
-    f.save(out.join("all_beams_apparent_density.png"))?;
+    let stem = if background {
+        if before {
+            "all_beams_background_before"
+        } else {
+            "all_beams_background_after"
+        }
+    } else {
+        "all_beams_apparent_density"
+    };
+    f.save(out.join(format!("{stem}.pdf")))?;
+    f.save(out.join(format!("{stem}.png")))?;
     fs::write(out.join("all_beams_pixel_support.txt"), audit)?;
     Ok(())
 }
