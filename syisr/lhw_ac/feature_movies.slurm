@@ -14,7 +14,7 @@ out="$root/individual-phase-table"
 mkdir -p "$out/qa"
 export PATH="$SLURM_BIN:$root/bin:$HOME/texlive/bin/x86_64-linux:$HOME/.cargo/bin:$CONDA_ROOT/bin:$PATH"
 export LC_ALL=C LANG=C OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=2
-export SOURCE_GIT_COMMIT=$((cd "$src" && git rev-parse HEAD))
+export SOURCE_GIT_COMMIT=$(cd "$src" && git rev-parse HEAD)
 export HDF5_DIR=$CONDA_ROOT RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$CONDA_ROOT/lib"
 cd "$src"
 conda run -n base python prepare_beam_movies.py "$root/spectra.h5" "$out" --satellite-calibration "$root/satellite-calibration/calibration.h5" --pointing-model phase-table
