@@ -33,8 +33,11 @@ class ACF:
                                 echo[cp.minimum(partner, self.ne-1)]*echo.conj()[sample], 0)
             j = cp.arange(self.nt)[None, :]
             cj = j+lags
+            # Correlate the measurement lag product with the code lag product.
+            # The FFT correlation conjugates the template, yielding the weight
+            # conj(c[j+l])*c[j] for x[r+j+l]*conj(x[r+j]).
             template = cp.where(cj < self.nt,
-                                self.code[cp.minimum(cj,self.nt-1)].conj()*self.code[j], 0)
+                                self.code[cp.minimum(cj,self.nt-1)]*self.code[j].conj(), 0)
             # Correlation through zero-padded FFTs. Negative lags do not wrap
             # into the retained valid range. Normalize by contributing pairs.
             spectrum = cp.fft.fft(products, n=self.nfft, axis=1)
@@ -58,13 +61,13 @@ def main():
     # Verification uses nontrivial colored whitening and an independently
     # evaluated direct lag-product sum at every lag of a small fixture.
     n, nt = 73, 13
-    code = rng.choice([-1,1], nt).astype('f4')
+    code = np.exp(1j*rng.uniform(-np.pi,np.pi,nt)).astype('c8')
     z = (rng.normal(size=n)+1j*rng.normal(size=n)).astype('c8')
     gain = np.linspace(.5,1.5,128).astype('f4')
     engine = ACF(n,code,gain,step=3,batch=4)
     actual = cp.asnumpy(engine.estimate(z))
     white = np.fft.ifft(np.fft.fft(z,128)*gain)[:n]
-    expected = np.array([[np.sum(code[l:]*code[:nt-l] *
+    expected = np.array([[np.sum(code[l:].conj()*code[:nt-l] *
                           white[r+l:r+nt]*white[r:r+nt-l].conj())/(nt-l)
                           for l in range(nt)] for r in range(0,n-nt+1,3)])
     np.testing.assert_allclose(actual,expected,rtol=2e-4,atol=2e-5)
