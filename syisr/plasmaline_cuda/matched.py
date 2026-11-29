@@ -13,7 +13,7 @@ import time
 import h5py
 import numpy as np
 from process import GPU,frames,layout
-from pulse_mask import detect,accepted_windows
+from pulse_mask import detect_stft,accepted_windows
 
 
 class MatchedGPU:
@@ -83,8 +83,7 @@ def run(a):
     for i,(h,qi,name,offset,raw) in enumerate(frames(paths,start,stop,info)):
         if i>=len(good) or abs(h['time']-expected_time[i])>1e-7: raise ValueError('reference ledger mismatch')
         if a.mask_pulses:
-            voltage=qi[:ne//32*32].reshape(-1,32,2).astype("f4")
-            bad,_=detect(np.mean(np.sum(voltage**2,axis=2),axis=1),a.pulse_threshold)
+            bad,_=detect_stft(qi,a.stft_threshold_db)
             keep=accepted_windows(bad,ne,nt,step,guard_samples=round(a.pulse_guard_us*info["fs"]*1e-6))
             good[i]=keep.any()
             masks.append(np.packbits(keep))
@@ -147,7 +146,8 @@ def run(a):
             source_commit=commit)
         if a.mask_pulses:
             out.attrs["estimator"]="Raw-voltage full-code FFT power, with per-range counts and post-decoding column normalization"
-            out.attrs["rfi"]="Raw 2 us broadband power mask and guarded full-code overlap rejection"
+            out.attrs["rfi"]="Hann 256-sample STFT, 32-sample hop, excess/noise threshold; guarded full-code overlap exclusion"
+            out.attrs["stft_threshold_db"]=a.stft_threshold_db
             out.attrs["range_response"]="Ideal rectangular 10 us code bauds, without record-wide voltage whitening"
     tmp.replace(a.output);gpu.close();
     if detector is not None: detector.close()
@@ -159,6 +159,7 @@ if __name__=='__main__':
     p.add_argument('--codes',type=pathlib.Path,default=pathlib.Path(__file__).resolve().parent.parent/'m32-reference.bc');p.add_argument('--device',type=int,default=0)
     p.add_argument('--range-step-us',type=float,default=2.)
     p.add_argument("--mask-pulses",action="store_true")
-    p.add_argument("--pulse-threshold",type=float,default=4.)
+    p.add_argument("--pulse-threshold",type=float,default=4.,help="Legacy parameter")
+    p.add_argument("--stft-threshold-db",type=float,default=20.)
     p.add_argument("--pulse-guard-us",type=float,default=32.)
     run(p.parse_args())
