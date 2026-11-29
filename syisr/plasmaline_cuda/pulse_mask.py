@@ -30,3 +30,32 @@ def guarded_clean_runs(bad,ne,bin_samples=32,guard_samples=256,edge_samples=512)
         start=max(start,int(right))
     if start<ne-edge_samples:clean.append((start,ne-edge_samples))
     return np.asarray([(l,r)for l,r in clean if r>l],dtype='i8').reshape(-1,2)
+
+
+def detect_stft(qi, threshold_db=20., nfft=256, hop=32):
+    """Flag all raw-time bins touched by a high-SNR Hann STFT window.
+
+    SNR is excess power divided by the per-frequency noise estimate. Estimate
+    noise from the time-median exponential periodogram, corrected by ln(2).
+    This assumes interference occupies fewer than half the windows per bin.
+    """
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    qi = np.asarray(qi)
+    voltage = qi[:, 1].astype('f4') + 1j*qi[:, 0].astype('f4')
+    windows = sliding_window_view(voltage, nfft)[::hop]
+    spectrum = np.fft.fft(windows*np.hanning(nfft).astype('f4'), axis=1)
+    power = (spectrum.real**2+spectrum.imag**2)
+    floor = np.median(power, axis=0)/np.log(2)
+    floor = np.maximum(floor, np.finfo('f8').tiny)
+    ratio = np.max(power/floor, axis=1)
+    flagged = ratio > 1 + 10**(threshold_db/10)
+    bad = np.zeros((len(qi)+hop-1)//hop, dtype=bool)
+    # A flagged window contaminates every hop-sized time bin it touches.
+    for shift in range((nfft+hop-1)//hop):
+        indices = np.flatnonzero(flagged)+shift
+        bad[indices[indices<len(bad)]] = True
+    # Mark incomplete trailing support conservatively.
+    last = (len(windows)-1)*hop+nfft
+    bad[last//hop:] = True
+    return bad, ratio
