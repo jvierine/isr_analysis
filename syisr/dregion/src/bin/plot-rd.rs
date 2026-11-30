@@ -11,7 +11,9 @@
 //! OUT_PREFIX.mp4 and OUT_PREFIX-frameJ.png for one frame (default the first);
 //! with --stills 1, writes a PNG for every frame and no movie. The vertical
 //! axis is altitude over a spherical Earth from the beam elevation (--alt 0
-//! plots range instead); --rmin/--rmax apply to that axis.
+//! plots range instead); --rmin/--rmax apply to that axis. --db 1 shows both
+//! panels in dB (floor --vmin dB, default -20), for ranges that include the
+//! much stronger tropospheric echoes.
 use anyhow::{bail, ensure, Result};
 use chrono::DateTime;
 use rustplotlib::*;
@@ -42,6 +44,8 @@ fn main() -> Result<()> {
     let mut stills = false;
     let mut bg_fmin = 250.;
     let mut alt = true;
+    let mut db = false;
+    let mut vmin = -20.;
     let mut i = 3;
     while i + 1 < a.len() {
         let v: f64 = a[i + 1].parse()?;
@@ -55,6 +59,8 @@ fn main() -> Result<()> {
             "--stills" => stills = v != 0.,
             "--bg-fmin" => bg_fmin = v,
             "--alt" => alt = v != 0.,
+            "--db" => db = v != 0.,
+            "--vmin" => vmin = v,
             o => bail!("unknown option {o}"),
         }
         i += 2;
@@ -94,13 +100,20 @@ fn main() -> Result<()> {
     let rr: Vec<f64> = rows.iter().map(|&g| r[g]).collect();
     let ff: Vec<f64> = cols.iter().map(|&k| f[k]).collect();
     // Doppler-integrated SNR uses the full band, not only the displayed part.
-    let prof = |w: usize, g: usize| s[(w * ng + g) * nf..(w * ng + g + 1) * nf].iter().map(|&v| v as f64).sum::<f64>() / nf as f64;
+    let prof = |w: usize, g: usize| {
+        let p = s[(w * ng + g) * nf..(w * ng + g + 1) * nf].iter().map(|&v| v as f64).sum::<f64>() / nf as f64;
+        if db { 10. * p.max(1e-12).log10() } else { p }
+    };
+    let cval = |x: f32| -> f64 {
+        let x = x as f64;
+        if !db { x } else if x.is_finite() { 10. * x.max(1e-12).log10() } else { f64::NAN }
+    };
     if vmax.is_nan() {
         let mut all = vec![];
         for w in 0..nw {
             for &g in &rows {
                 for &k in &cols {
-                    let v = s[(w * ng + g) * nf + k] as f64;
+                    let v = cval(s[(w * ng + g) * nf + k]);
                     if v.is_finite() {
                         all.push(v);
                     }
@@ -110,8 +123,9 @@ fn main() -> Result<()> {
         all.sort_by(|a, b| a.partial_cmp(b).unwrap());
         vmax = all[(all.len() as f64 * 0.995) as usize];
     }
-    let rng = [0., vmax];
-    let mut pmax = 0f64;
+    let lo = if db { vmin } else { 0. };
+    let rng = [lo, vmax];
+    let mut pmax = f64::NEG_INFINITY;
     for w in 0..nw {
         for &g in &rows {
             let p = prof(w, g);
@@ -120,7 +134,7 @@ fn main() -> Result<()> {
             }
         }
     }
-    let pmax = pmax * 1.05;
+    let pmax = if db { pmax + 2. } else { pmax * 1.05 };
     let build = |w: usize| -> Result<Figure> {
         let layout = ArticleLayout::new(179.324, 11.)?;
         let mut fig = layout.figure(1., 124.)?;
@@ -128,8 +142,8 @@ fn main() -> Result<()> {
         let mut v = Vec::with_capacity(rows.len() * cols.len());
         for &g in &rows {
             for &k in &cols {
-                let x = s[(w * ng + g) * nf + k] as f64;
-                v.push(if x.is_finite() { x.max(0.) } else { f64::NAN });
+                let x = cval(s[(w * ng + g) * nf + k]);
+                v.push(if x.is_finite() { x.max(lo) } else { f64::NAN });
             }
         }
         let mut ax = Axes::new([ff[0], ff[ff.len() - 1]], [rr[0], rr[rr.len() - 1]], "Doppler (Hz)", ylabel);
@@ -138,14 +152,14 @@ fn main() -> Result<()> {
         let mut p = Panel::new(Rect::new(19., 10., 105., 80.), ax);
         p.push(Layer::Pcolormesh(Field::new(edges(&ff), edges(&rr), v, sc)?));
         fig.panels.push(p);
-        let pts: Vec<[f64; 2]> = rows.iter().map(|&g| [prof(w, g), r[g]]).filter(|q| q[0].is_finite()).collect();
-        let mut ax2 = Axes::new([0., pmax], [rr[0], rr[rr.len() - 1]], "SNR", "");
-        ax2.xticks = nice_ticks(0., pmax, 2);
+        let pts: Vec<[f64; 2]> = rows.iter().map(|&g| [prof(w, g).max(lo), r[g]]).filter(|q| q[0].is_finite()).collect();
+        let mut ax2 = Axes::new([lo, pmax], [rr[0], rr[rr.len() - 1]], if db { "SNR (dB)" } else { "SNR" }, "");
+        ax2.xticks = nice_ticks(lo, pmax, 2);
         ax2.yticks = vec![];
         let mut p2 = Panel::new(Rect::new(130., 10., 30., 80.), ax2);
         p2.push(Layer::Line(Line::series(pts, 0)));
         fig.panels.push(p2);
-        let mut cb = Colorbar::new(Rect::new(22., 104., 99., 2.), sc, "SNR per Doppler bin", nice_ticks(0., vmax, 4));
+        let mut cb = Colorbar::new(Rect::new(22., 104., 99., 2.), sc, if db { "SNR per Doppler bin (dB)" } else { "SNR per Doppler bin" }, nice_ticks(lo, vmax, 4));
         cb.horizontal = true;
         fig.colorbars.push(cb);
         let t0 = DateTime::from_timestamp((t[w] - avg / 2.) as i64, 0).unwrap();
