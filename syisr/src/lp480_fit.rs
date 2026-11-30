@@ -579,6 +579,45 @@ fn profile_curvature_priors(s: &Spline, elevation_deg: f64) -> Vec<CoordinatePri
     priors
 }
 
+/// Soft log(Te/Ti) prior on evaluated spline profiles in the dark topside.
+fn night_temperature_priors(
+    spline: &Spline,
+    elevation_deg: f64,
+    solar_elevation_deg: f64,
+) -> Vec<CoordinatePrior> {
+    const EARTH_RADIUS_KM: f64 = 6371.;
+    const GROUND_SITE_ALTITUDE_KM: f64 = 0.;
+    const STEP_KM: usize = 25;
+    const ALTITUDE_RAMP_KM: f64 = 250.;
+    const TWILIGHT_RAMP_DEG: f64 = 4.;
+    const LOG_RATIO_SIGMA: f64 = 0.20;
+    let top = *spline.knots.last().unwrap();
+    (575..top.floor() as usize)
+        .step_by(STEP_KM)
+        .filter_map(|height| {
+            let z = height as f64;
+            let altitude_weight = ((z - 550.) / ALTITUDE_RAMP_KM).clamp(0., 1.);
+            // First-order spherical Earth shadow at the scatter altitude.
+            // The per-beam horizontal displacement expands the terminator taper.
+            let dip = (EARTH_RADIUS_KM / (EARTH_RADIUS_KM + z)).acos().to_degrees();
+            let horizontal_offset = (z - GROUND_SITE_ALTITUDE_KM)
+                / elevation_deg.to_radians().tan().abs();
+            let uncertainty_deg = (horizontal_offset / EARTH_RADIUS_KM).to_degrees();
+            let darkness = ((-solar_elevation_deg - dip - uncertainty_deg)
+                / TWILIGHT_RAMP_DEG).clamp(0., 1.);
+            let weight = altitude_weight * darkness * STEP_KM as f64 / 100.;
+            (weight > 0.).then(|| CoordinatePrior {
+                coefficients: spline.weights(z).iter().flat_map(|&(k, w)| {
+                    [(6 * k + 1, -w), (6 * k + 2, w)]
+                }).collect(),
+                mean: 0.,
+                sigma: LOG_RATIO_SIGMA / weight.sqrt(),
+                delta: 3.,
+            })
+        })
+        .collect()
+}
+
 pub fn prepare(
     d: Decoded,
     r: &Reference,
@@ -676,6 +715,11 @@ pub fn prepare(
                 });
             }
         }
+    }
+    if let Ok(solar_elevation) = std::env::var("SYISR_LP480_NIGHT_TE_TI_SUN_ELEVATION_DEG") {
+        let solar_elevation: f64 = solar_elevation.parse()?;
+        ensure!((-90. ..=90.).contains(&solar_elevation), "invalid pilot solar elevation");
+        priors.extend(night_temperature_priors(&s, d.job.el, solar_elevation));
     }
     let shape = Arc::new(r.shape.clone());
     let mut cells = vec![];
@@ -974,6 +1018,15 @@ pub fn fit(
                     "warm-start dimensions"
                 );
                 prepared.initial = nodes[position].clone();
+            }
+        }
+        if std::env::var_os("SYISR_LP480_FIT_HELIUM").is_some()
+            && prepared.initial[2].he_fraction <= 1e-8
+        {
+            let seed = crate::h_transition::helium_encode(0.08, 800., 140.);
+            for (node, q) in prepared.initial[2..5].iter_mut().zip(seed) {
+                node.he_fraction = q;
+                node.o_fraction = 1. - node.h_fraction - q;
             }
         }
         prep.push(prepared);
@@ -1276,8 +1329,18 @@ pub fn fit(
         minimized_objective: sol.robust_objective + sol.temporal_objective,
         h_temporal_objective: sol.temporal_objective,
         beams,
-        metadata: serde_json::json!({"multistart":multistart_report,"topside_temperature_gradient_prior":if std::env::var_os("SYISR_TOPSIDE_TEMPERATURE_SLOPE").is_some(){"Soft log-Ti/log-Te increments above400km, sigma0.20/0.30 per100km, pseudo-Huber delta3; no IRI temperature amplitude prior"}else{"off"},"quality_flag":"Short-lag detection>=5assigned sigma and temperatures not at bounds is only a necessary data-support flag, not calibrated parameter uncertainty","optimizer":if std::env::var_os("SYISR_LBFGS").is_some(){"L-BFGS"}else{"Levenberg-Marquardt"},"optimizer_data_stability":sol.data_stability,"unsupported_beams":unsupported_beams,"objective_components":{"data":data_component,"spatial":spatial_component,"profile_temporal":profile_temporal_component},"helium_fixed_zero":true,"density":"Fixed beam-specific empirical gain anchored to IRI, not absolute system calibration","likelihood":"Signed complex products; block SEM diagonal working weights including reference SEM; correlations not fully whitened; no uncertainty intervals","gating":"Lag-expanded summation with common 480us+nu support; exact rectangular pulse/source-cell overlap; signal FIR delta, no noise-as-signal-FIR inference","temporal":"Adjacent 30-minute states; pseudo-Huber delta1.5; weak log-profile process scales2x[.7,.4,.5,.2], shared H fraction sigma.15; each edge counted once in global audit","background":bg.method,"background_amplitude":"Quiet complex ACF shape scaled by each beam-window median far-range zero-lag noise; scale SEM propagated into working weights. Potential far-range plasma contamination remains a limitation.","guard_cells":"50-1500km; parameter spline100-1400km clamped outside. No synthetic fits beyond requested altitude domain."}),
+        metadata: serde_json::json!({"multistart":multistart_report,"topside_temperature_gradient_prior":if std::env::var_os("SYISR_TOPSIDE_TEMPERATURE_SLOPE").is_some(){"Soft log-Ti/log-Te increments above400km, sigma0.20/0.30 per100km, pseudo-Huber delta3; no IRI temperature amplitude prior"}else{"off"},"quality_flag":"Short-lag detection>=5assigned sigma and temperatures not at bounds is only a necessary data-support flag, not calibrated parameter uncertainty","optimizer":if std::env::var_os("SYISR_LBFGS").is_some(){"L-BFGS"}else{"Levenberg-Marquardt"},"optimizer_data_stability":sol.data_stability,"unsupported_beams":unsupported_beams,"objective_components":{"data":data_component,"spatial":spatial_component,"profile_temporal":profile_temporal_component},"helium_fixed_zero":std::env::var("SYISR_FIX_HELIUM_ZERO").ok().as_deref()==Some("1"),"density":"Fixed beam-specific empirical gain anchored to IRI, not absolute system calibration","likelihood":"Signed complex products; block SEM diagonal working weights including reference SEM; correlations not fully whitened; no uncertainty intervals","gating":"Lag-expanded summation with common 480us+nu support; exact rectangular pulse/source-cell overlap; signal FIR delta, no noise-as-signal-FIR inference","temporal":"Adjacent 30-minute states; pseudo-Huber delta1.5; weak log-profile process scales2x[.7,.4,.5,.2], shared H fraction sigma.15; each edge counted once in global audit","background":bg.method,"background_amplitude":"Quiet complex ACF shape scaled by each beam-window median far-range zero-lag noise; scale SEM propagated into working weights. Potential far-range plasma contamination remains a limitation.","guard_cells":"50-1500km; parameter spline100-1400km clamped outside. No synthetic fits beyond requested altitude domain."}),
     };
+    if let Ok(solar_elevation) = std::env::var("SYISR_LP480_NIGHT_TE_TI_SUN_ELEVATION_DEG") {
+        value.metadata["night_temperature_ratio_prior"] = serde_json::json!({
+            "solar_elevation_deg": solar_elevation.parse::<f64>()?,
+            "target_log_te_over_ti": 0.,
+            "sigma_log_ratio_per_100_km": 0.20,
+            "altitude_ramp_km": [550, 800],
+            "twilight_ramp_deg": 4.,
+            "geometry": "Spherical shadow with conservative beam-displacement margin",
+        });
+    }
     let calibration: serde_json::Value = if root.join("calibration_metadata.h5").exists() {
         campaign::load(&root.join("calibration_metadata.h5"))?
     } else {

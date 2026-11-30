@@ -365,7 +365,7 @@ fn optimizer_context(
     let context = if std::env::var("SYISR_FIX_HELIUM_ZERO").ok().as_deref() == Some("1")
         || problems.iter().any(|p| !p.coordinate_priors.is_empty())
     {
-        serde_json::json!({"shape":shape,"prior":prior,"helium_fixed_zero":true,"coordinate_priors":problems.iter().map(|p|&p.coordinate_priors).collect::<Vec<_>>(),"temporal_robust_delta":std::env::var("SYISR_TEMPORAL_ROBUST_DELTA").ok()})
+        serde_json::json!({"shape":shape,"prior":prior,"helium_fixed_zero":std::env::var("SYISR_FIX_HELIUM_ZERO").ok().as_deref()==Some("1"),"coordinate_priors":problems.iter().map(|p|&p.coordinate_priors).collect::<Vec<_>>(),"temporal_robust_delta":std::env::var("SYISR_TEMPORAL_ROBUST_DELTA").ok()})
     } else {
         serde_json::to_value((shape, prior))?
     };

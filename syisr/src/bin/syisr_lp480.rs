@@ -178,7 +178,8 @@ fn main() -> Result<()> {
             let m: lp480::Manifest = campaign::load(&Path::new(&a[2]).join("index.h5"))?;
             let times: std::collections::BTreeSet<_> = m.jobs.iter().map(|j| j.start).collect();
             let (rank, size) = lp480::worker()?;
-            std::env::set_var("SYISR_FIX_HELIUM_ZERO", "1");
+            let fit_helium = std::env::var_os("SYISR_LP480_FIT_HELIUM").is_some();
+            std::env::set_var("SYISR_FIX_HELIUM_ZERO", if fit_helium { "0" } else { "1" });
             std::env::set_var("SYISR_AUTODIFF_JOINT", "1");
             std::env::set_var("SYISR_TEMPORAL_ROBUST_DELTA", "1.5");
             let mut selected: Vec<_> = times
