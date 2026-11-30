@@ -1,11 +1,15 @@
 //! Range-Doppler animation of background-removed spectra from syisr-dregion-rd.
 //!
 //!   plot-rd IN.h5 OUT_PREFIX [--rmin KM] [--rmax KM] [--fmax HZ] [--vmax X]
-//!           [--fps F] [--frame J]
+//!           [--fps F] [--frame J] [--stills 1] [--bg-fmin HZ]
 //!
-//! Left: (S - N(f)) / mean N per range gate and Doppler bin. Right: the
+//! Left: (S - N(f)) / mean N per range gate and Doppler bin, minus a per-gate
+//! baseline: the median over Doppler bins with |f| > --bg-fmin (default 250 Hz;
+//! 0 disables). This removes range-dependent flat backgrounds such as
+//! range-aliased F-region scatter, assuming the echo of interest is narrower. Right: the
 //! Doppler-integrated SNR profile. One frame per averaging window. Writes
-//! OUT_PREFIX.mp4 and OUT_PREFIX-frameJ.png for one frame (default the first).
+//! OUT_PREFIX.mp4 and OUT_PREFIX-frameJ.png for one frame (default the first);
+//! with --stills 1, writes a PNG for every frame and no movie.
 use anyhow::{bail, ensure, Result};
 use chrono::DateTime;
 use rustplotlib::*;
@@ -33,6 +37,8 @@ fn main() -> Result<()> {
     let a: Vec<String> = env::args().collect();
     ensure!(a.len() >= 3, "plot-rd IN.h5 OUT_PREFIX [--rmin KM] [--rmax KM] [--fmax HZ] [--vmax X] [--fps F] [--frame J]");
     let (mut rmin, mut rmax, mut fmax, mut vmax, mut fps, mut still) = (50., 130., f64::INFINITY, f64::NAN, 4., 0usize);
+    let mut stills = false;
+    let mut bg_fmin = 250.;
     let mut i = 3;
     while i + 1 < a.len() {
         let v: f64 = a[i + 1].parse()?;
@@ -43,18 +49,33 @@ fn main() -> Result<()> {
             "--vmax" => vmax = v,
             "--fps" => fps = v,
             "--frame" => still = v as usize,
+            "--stills" => stills = v != 0.,
+            "--bg-fmin" => bg_fmin = v,
             o => bail!("unknown option {o}"),
         }
         i += 2;
     }
     let h = hdf5::File::open(&a[1])?;
-    let s = h.dataset("normalized_spectrum")?.read_raw::<f32>()?;
+    let mut s = h.dataset("normalized_spectrum")?.read_raw::<f32>()?;
     let t = h.dataset("time_unix_s")?.read_raw::<f64>()?;
     let r = h.dataset("range_km")?.read_raw::<f64>()?;
     let f = h.dataset("doppler_hz")?.read_raw::<f64>()?;
     let avg: f64 = h.attr("average_s")?.read_scalar()?;
     let (nw, ng, nf) = (t.len(), r.len(), f.len());
     ensure!(s.len() == nw * ng * nf, "shape");
+    if bg_fmin > 0. {
+        let out: Vec<usize> = (0..nf).filter(|&k| f[k].abs() > bg_fmin).collect();
+        ensure!(out.len() >= 4, "too few Doppler bins beyond --bg-fmin");
+        for cell in s.chunks_mut(nf) {
+            let mut v: Vec<f32> = out.iter().map(|&k| cell[k]).filter(|x| x.is_finite()).collect();
+            if v.is_empty() {
+                continue;
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let m = v[v.len() / 2];
+            cell.iter_mut().for_each(|x| *x -= m);
+        }
+    }
     let rows: Vec<usize> = (0..ng).filter(|&g| r[g] >= rmin && r[g] <= rmax).collect();
     let cols: Vec<usize> = (0..nf).filter(|&k| f[k].abs() <= fmax).collect();
     ensure!(rows.len() > 1 && cols.len() > 1, "empty plot domain");
@@ -90,7 +111,7 @@ fn main() -> Result<()> {
     let pmax = pmax * 1.05;
     let build = |w: usize| -> Result<Figure> {
         let layout = ArticleLayout::new(179.324, 11.)?;
-        let mut fig = layout.figure(1., 112.)?;
+        let mut fig = layout.figure(1., 124.)?;
         let sc = fig.scale(Scale::new(rng, Normalization::Linear, ColorMap::sequential())?);
         let mut v = Vec::with_capacity(rows.len() * cols.len());
         for &g in &rows {
@@ -107,12 +128,12 @@ fn main() -> Result<()> {
         fig.panels.push(p);
         let pts: Vec<[f64; 2]> = rows.iter().map(|&g| [prof(w, g), r[g]]).filter(|q| q[0].is_finite()).collect();
         let mut ax2 = Axes::new([0., pmax], [rr[0], rr[rr.len() - 1]], "SNR", "");
-        ax2.xticks = nice_ticks(0., pmax, 3);
+        ax2.xticks = nice_ticks(0., pmax, 2);
         ax2.yticks = vec![];
         let mut p2 = Panel::new(Rect::new(130., 10., 30., 80.), ax2);
         p2.push(Layer::Line(Line::series(pts, 0)));
         fig.panels.push(p2);
-        let mut cb = Colorbar::new(Rect::new(19., 104., 105., 2.), sc, "SNR per Doppler bin", nice_ticks(0., vmax, 4));
+        let mut cb = Colorbar::new(Rect::new(22., 104., 99., 2.), sc, "SNR per Doppler bin", nice_ticks(0., vmax, 4));
         cb.horizontal = true;
         fig.colorbars.push(cb);
         let t0 = DateTime::from_timestamp((t[w] - avg / 2.) as i64, 0).unwrap();
@@ -124,6 +145,12 @@ fn main() -> Result<()> {
         ));
         Ok(fig)
     };
+    if stills {
+        for w in 0..nw {
+            build(w)?.save(&format!("{}-frame{w:03}.png", a[2]))?;
+        }
+        return Ok(());
+    }
     let still = still.min(nw - 1);
     let fig = build(still)?;
     fig.save(&format!("{}-frame{still}.png", a[2]))?;
