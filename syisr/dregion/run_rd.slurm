@@ -12,7 +12,9 @@ export HDF5_DIR=$CONDA_ROOT RUSTFLAGS='-C link-arg=-Wl,-rpath,$CONDA_ROOT/lib'
 export RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:-48}
 out=${1:?OUTROOT}; shift
 days=${*:-20251211 20251202 20251201}
-cd "$(dirname "$0")"
+# sbatch runs a spooled copy of this script; submit from syisr/dregion.
+cd "${SLURM_SUBMIT_DIR:?submit from syisr/dregion}"
+test -f Cargo.toml
 cargo build -q --release --offline --locked --bin syisr-dregion-rd
 mkdir -p "$out"
 git rev-parse HEAD >"$out/code-commit.txt"
@@ -24,7 +26,7 @@ for day in $days; do
     *) echo "no settings for $day"; exit 1 ;;
   esac
   files=$(ls $DATA_ROOT/L0/2025/Dregion/$day/SY_*.dat1-1-* | sort -t- -k1,1 -k3,3n)
-  ./target/release/syisr-dregion-rd "$out/rd-$day-5min.h5" $args --nfft 128 --avg 300 \
+  ./target/release/syisr-dregion-rd "$out/rd-$day-5min.h5" $args --nfft 32 --avg 300 \
     --clean-from 40 --noise 30 50 --thresh 6 $files 2>"$out/rd-$day.log"
   tail -1 "$out/rd-$day.log"
 done
