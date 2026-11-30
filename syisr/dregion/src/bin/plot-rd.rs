@@ -5,8 +5,8 @@
 //!
 //! Left: (S - N(f)) / mean N per range gate and Doppler bin, minus a per-gate
 //! baseline: the median over Doppler bins with |f| > --bg-fmin (default 250 Hz;
-//! 0 disables). This removes range-dependent flat backgrounds such as
-//! range-aliased F-region scatter, assuming the echo of interest is narrower. Right: the
+//! 0 disables). This removes anything flat across the Doppler window, including
+//! broad E-region incoherent scatter near 100 km; use --bg-fmin 0 to keep it. Right: the
 //! Doppler-integrated SNR profile. One frame per averaging window. Writes
 //! OUT_PREFIX.mp4 and OUT_PREFIX-frameJ.png for one frame (default the first);
 //! with --stills 1, writes a PNG for every frame and no movie. The vertical
