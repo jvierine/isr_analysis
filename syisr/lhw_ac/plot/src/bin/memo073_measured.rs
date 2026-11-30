@@ -70,15 +70,15 @@ fn ticks(r: [f64; 2]) -> Vec<f64> {
 fn row(fig: &mut Figure, beams: Vec<Beam>, scale: usize, floor: f64, top: f64, beam_labels: bool) -> Result<()> {
     for (j, b) in beams.into_iter().enumerate() {
         let values = b.values.iter().map(|&v| v.max(floor)).collect();
-        let left = 17. + j as f64 * 33.;
+        let left = 17. + j as f64 * 32.;
         let mut ax = Axes::new([-40., 40.], [80., 500.], "", if j == 0 { "Altitude (km)" } else { "" });
         ax.xticks = vec![-20., 0., 20.];
         ax.yticks = if j == 0 { vec![100., 300., 500.] } else { vec![] };
-        let mut p = Panel::new(Rect::new(left, top, 27., 32.), ax);
+        let mut p = Panel::new(Rect::new(left, top, 29., 44.), ax);
         p.push(Layer::Pcolormesh(Field::new(edges(&b.x_khz), edges(&b.z_km), values, scale)?));
         fig.panels.push(p);
         if beam_labels {
-            fig.labels.push(Label::new(format!("{} km", 150 + 50 * j), left + 13.5, top - 5.));
+            fig.labels.push(Label::new(format!("{} km", 150 + 50 * j), left + 14.5, top - 5.));
         }
     }
     Ok(())
@@ -129,29 +129,29 @@ fn main() -> Result<()> {
     if let Some(path) = prediction {
         let pred = predicted(&path)?;
         let rp = range(&pred);
-        fig = layout.figure(1., 146.)?;
+        fig = layout.figure(1., 158.)?;
         let sp = fig.scale(Scale::new(rp, Normalization::Log, ColorMap::inferno())?);
         let sm = fig.scale(Scale::new(rm, Normalization::Log, ColorMap::inferno())?);
         row(&mut fig, pred, sp, rp[0], 8., true)?;
-        row(&mut fig, meas, sm, rm[0], 80., false)?;
+        row(&mut fig, meas, sm, rm[0], 85., false)?;
         for (y, scale, label, r) in [
-            (56., sp, r"$n_e S_{ee}$ (m$^{-3}$ Hz$^{-1}$)", rp),
-            (128., sm, measured_label, rm),
+            (65., sp, r"$n_e S_{ee}$ (m$^{-3}$ Hz$^{-1}$)", rp),
+            (141., sm, measured_label, rm),
         ] {
             let mut cb = Colorbar::new(Rect::new(30., y, 135., 2.), scale, label, ticks(r));
             cb.horizontal = true;
             fig.colorbars.push(cb);
         }
-        fig.labels.push(Label::new("Doppler frequency (kHz)", 96., 50.5));
-        fig.labels.push(Label::new("Doppler frequency (kHz)", 96., 122.5));
+        fig.labels.push(Label::new("Doppler frequency (kHz)", 96., 61.));
+        fig.labels.push(Label::new("Doppler frequency (kHz)", 96., 137.));
         fig.labels.push(Label::new("a", 3., 4.));
-        fig.labels.push(Label::new("b", 3., 76.));
+        fig.labels.push(Label::new("b", 3., 81.));
     } else {
-        fig = layout.figure(1., 75.)?;
+        fig = layout.figure(1., 88.)?;
         let sm = fig.scale(Scale::new(rm, Normalization::Log, ColorMap::inferno())?);
         row(&mut fig, meas, sm, rm[0], 8., true)?;
-        fig.labels.push(Label::new("Doppler frequency (kHz)", 96., 52.));
-        let mut cb = Colorbar::new(Rect::new(30., 59., 135., 2.), sm, measured_label, ticks(rm));
+        fig.labels.push(Label::new("Doppler frequency (kHz)", 96., 61.));
+        let mut cb = Colorbar::new(Rect::new(30., 65., 135., 2.), sm, measured_label, ticks(rm));
         cb.horizontal = true;
         fig.colorbars.push(cb);
     }
