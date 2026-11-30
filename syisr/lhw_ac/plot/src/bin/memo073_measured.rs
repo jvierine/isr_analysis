@@ -1,13 +1,15 @@
 //! Measured counterpart of HPLA Memo 73 Figure 3: one panel per fixed beam,
-//! 150-350 km altitude, +-40 kHz, the same article layout as the prediction.
+//! 80-500 km altitude, +-40 kHz, the same article layout as the prediction.
 //!
 //!   memo073_measured BEAM_DIR OUTPUT_PREFIX [--window N] [--prediction PREDICTION.h5]
 //!
 //! BEAM_DIR holds beam-<target>km.h5 products of prepare_beam_movies.py.
 //! With --prediction, the Memo 73 beam-averaged prediction (panel a) is
-//! stacked above the measurement (panel b), each with its own colour scale.
-//! Non-positive signed estimates are drawn at the colour floor; stored values
-//! are not modified.
+//! stacked above the measurement (panel b). Each row has its own colour scale
+//! spanning the same number of decades below that row's maximum, so the two
+//! rows show equal dynamic range. Values below the floor, including
+//! non-positive signed estimates, are drawn at the floor; stored values are
+//! not modified.
 use anyhow::{bail, ensure, Result};
 use rustplotlib::*;
 use std::{env, path::Path};
@@ -27,21 +29,24 @@ fn edges(x: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// One beam field restricted to 150-350 km and +-40 kHz.
+/// Colour-scale span in decades below each row's maximum.
+const DECADES: f64 = 3.;
+
+/// One beam field restricted to the plotted altitudes and +-40 kHz.
 struct Beam {
     x_khz: Vec<f64>,
     z_km: Vec<f64>,
     values: Vec<f64>,
 }
 
-fn crop(z: &[f64], freq: &[f64], v: &[f64], floor: f64) -> Beam {
-    let rows: Vec<_> = (0..z.len()).filter(|&k| z[k] >= 146. && z[k] <= 354.).collect();
+fn crop(z: &[f64], freq: &[f64], v: &[f64]) -> Beam {
+    let rows: Vec<_> = (0..z.len()).filter(|&k| z[k] >= 76. && z[k] <= 504.).collect();
     let cols: Vec<_> = (0..freq.len()).filter(|&i| freq[i].abs() <= 40000.).collect();
     let mut values = Vec::with_capacity(rows.len() * cols.len());
     for &k in &rows {
         for &i in &cols {
             let s = v[k * freq.len() + i];
-            values.push(if s.is_finite() && s > floor { s } else { floor });
+            values.push(if s.is_finite() { s } else { 0. });
         }
     }
     Beam {
@@ -51,14 +56,26 @@ fn crop(z: &[f64], freq: &[f64], v: &[f64], floor: f64) -> Beam {
     }
 }
 
-fn row(fig: &mut Figure, beams: Vec<Beam>, scale: usize, top: f64, beam_labels: bool) -> Result<()> {
+/// Colour range [max / 10^DECADES, max] over all beams of a row.
+fn range(beams: &[Beam]) -> [f64; 2] {
+    let top = beams.iter().flat_map(|b| b.values.iter()).fold(0f64, |m, &v| m.max(v));
+    [top * 10f64.powf(-DECADES), top]
+}
+
+/// Decade ticks inside a colour range.
+fn ticks(r: [f64; 2]) -> Vec<f64> {
+    (r[0].log10().ceil() as i32..=r[1].log10().floor() as i32).map(|e| 10f64.powi(e)).collect()
+}
+
+fn row(fig: &mut Figure, beams: Vec<Beam>, scale: usize, floor: f64, top: f64, beam_labels: bool) -> Result<()> {
     for (j, b) in beams.into_iter().enumerate() {
+        let values = b.values.iter().map(|&v| v.max(floor)).collect();
         let left = 17. + j as f64 * 33.;
-        let mut ax = Axes::new([-40., 40.], [150., 350.], "", if j == 0 { "Altitude (km)" } else { "" });
+        let mut ax = Axes::new([-40., 40.], [80., 500.], "", if j == 0 { "Altitude (km)" } else { "" });
         ax.xticks = vec![-20., 0., 20.];
-        ax.yticks = if j == 0 { vec![150., 250., 350.] } else { vec![] };
+        ax.yticks = if j == 0 { vec![100., 300., 500.] } else { vec![] };
         let mut p = Panel::new(Rect::new(left, top, 27., 32.), ax);
-        p.push(Layer::Pcolormesh(Field::new(edges(&b.x_khz), edges(&b.z_km), b.values, scale)?));
+        p.push(Layer::Pcolormesh(Field::new(edges(&b.x_khz), edges(&b.z_km), values, scale)?));
         fig.panels.push(p);
         if beam_labels {
             fig.labels.push(Label::new(format!("{} km", 150 + 50 * j), left + 13.5, top - 5.));
@@ -67,7 +84,7 @@ fn row(fig: &mut Figure, beams: Vec<Beam>, scale: usize, top: f64, beam_labels: 
     Ok(())
 }
 
-fn measured(dir: &Path, window: usize, floor: f64) -> Result<Vec<Beam>> {
+fn measured(dir: &Path, window: usize) -> Result<Vec<Beam>> {
     (0..5)
         .map(|j| {
             let h = hdf5::File::open(dir.join(format!("beam-{}km.h5", 150 + 50 * j)))?;
@@ -76,19 +93,19 @@ fn measured(dir: &Path, window: usize, floor: f64) -> Result<Vec<Beam>> {
             let v = h.dataset("normalized_psd_1e4_per_hz")?.read_raw::<f64>()?;
             let n = z.len() * freq.len();
             ensure!(v.len() % n == 0 && window < v.len() / n, "window out of range");
-            Ok(crop(&z, &freq, &v[window * n..(window + 1) * n], floor))
+            Ok(crop(&z, &freq, &v[window * n..(window + 1) * n]))
         })
         .collect()
 }
 
-fn predicted(path: &str, floor: f64) -> Result<Vec<Beam>> {
+fn predicted(path: &str) -> Result<Vec<Beam>> {
     let h = hdf5::File::open(path)?;
     let z = h.dataset("altitude_km")?.read_raw::<f64>()?;
     let freq = h.dataset("frequency_hz")?.read_raw::<f64>()?;
     let v = h.dataset("beam_averaged_ne_See_m3_per_hz")?.read_raw::<f64>()?;
     let n = z.len() * freq.len();
     ensure!(v.len() == 5 * n, "prediction shape");
-    Ok((0..5).map(|j| crop(&z, &freq, &v[j * n..(j + 1) * n], floor)).collect())
+    Ok((0..5).map(|j| crop(&z, &freq, &v[j * n..(j + 1) * n])).collect())
 }
 
 fn main() -> Result<()> {
@@ -105,21 +122,23 @@ fn main() -> Result<()> {
         i += 2;
     }
     let layout = ArticleLayout::new(179.324, 11.)?;
-    let floor = 1e-4;
     let measured_label = r"Normalized PSD ($10^{-4}$ Hz$^{-1}$)";
-    let measured_ticks = vec![1e-4, 1e-3, 1e-2, 1e-1];
+    let meas = measured(Path::new(&a[1]), window)?;
+    let rm = range(&meas);
     let mut fig;
     if let Some(path) = prediction {
+        let pred = predicted(&path)?;
+        let rp = range(&pred);
         fig = layout.figure(1., 146.)?;
-        let sp = fig.scale(Scale::new([1e3, 2e8], Normalization::Log, ColorMap::inferno())?);
-        let sm = fig.scale(Scale::new([floor, 1e-1], Normalization::Log, ColorMap::inferno())?);
-        row(&mut fig, predicted(&path, 1e3)?, sp, 8., true)?;
-        row(&mut fig, measured(Path::new(&a[1]), window, floor)?, sm, 80., false)?;
-        for (y, scale, label, ticks) in [
-            (56., sp, r"$n_e S_{ee}$ (m$^{-3}$ Hz$^{-1}$)", vec![1e4, 1e6, 1e8]),
-            (128., sm, measured_label, measured_ticks),
+        let sp = fig.scale(Scale::new(rp, Normalization::Log, ColorMap::inferno())?);
+        let sm = fig.scale(Scale::new(rm, Normalization::Log, ColorMap::inferno())?);
+        row(&mut fig, pred, sp, rp[0], 8., true)?;
+        row(&mut fig, meas, sm, rm[0], 80., false)?;
+        for (y, scale, label, r) in [
+            (56., sp, r"$n_e S_{ee}$ (m$^{-3}$ Hz$^{-1}$)", rp),
+            (128., sm, measured_label, rm),
         ] {
-            let mut cb = Colorbar::new(Rect::new(30., y, 135., 2.), scale, label, ticks);
+            let mut cb = Colorbar::new(Rect::new(30., y, 135., 2.), scale, label, ticks(r));
             cb.horizontal = true;
             fig.colorbars.push(cb);
         }
@@ -129,10 +148,10 @@ fn main() -> Result<()> {
         fig.labels.push(Label::new("b", 3., 76.));
     } else {
         fig = layout.figure(1., 75.)?;
-        let sm = fig.scale(Scale::new([floor, 1e-1], Normalization::Log, ColorMap::inferno())?);
-        row(&mut fig, measured(Path::new(&a[1]), window, floor)?, sm, 8., true)?;
+        let sm = fig.scale(Scale::new(rm, Normalization::Log, ColorMap::inferno())?);
+        row(&mut fig, meas, sm, rm[0], 8., true)?;
         fig.labels.push(Label::new("Doppler frequency (kHz)", 96., 52.));
-        let mut cb = Colorbar::new(Rect::new(30., 59., 135., 2.), sm, measured_label, measured_ticks);
+        let mut cb = Colorbar::new(Rect::new(30., 59., 135., 2.), sm, measured_label, ticks(rm));
         cb.horizontal = true;
         fig.colorbars.push(cb);
     }
