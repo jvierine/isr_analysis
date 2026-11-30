@@ -1,0 +1,21 @@
+[package]
+name = "syisr-dregion"
+version = "0.1.0"
+edition = "2021"
+description = "SYISR D-region/troposphere raw inventory and coherent matched-filter power profiles"
+[workspace]
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+num-complex = "0.4"
+rayon = "1"
+hdf5 = { package = "hdf5-metno", version = "0.12" }
+[dependencies.rustplotlib]
+git = "https://github.com/jvierine/rustplotlib"
+rev = "48a31710901dd0ba5f6e0d0ddffc1abde2030f89"
+optional = true
+[features]
+plot = ["dep:rustplotlib"]
+[[bin]]
+name = "plot-power"
+required-features = ["plot"]
