@@ -9,7 +9,9 @@
 //! range-aliased F-region scatter, assuming the echo of interest is narrower. Right: the
 //! Doppler-integrated SNR profile. One frame per averaging window. Writes
 //! OUT_PREFIX.mp4 and OUT_PREFIX-frameJ.png for one frame (default the first);
-//! with --stills 1, writes a PNG for every frame and no movie.
+//! with --stills 1, writes a PNG for every frame and no movie. The vertical
+//! axis is altitude over a spherical Earth from the beam elevation (--alt 0
+//! plots range instead); --rmin/--rmax apply to that axis.
 use anyhow::{bail, ensure, Result};
 use chrono::DateTime;
 use rustplotlib::*;
@@ -39,6 +41,7 @@ fn main() -> Result<()> {
     let (mut rmin, mut rmax, mut fmax, mut vmax, mut fps, mut still) = (50., 130., f64::INFINITY, f64::NAN, 4., 0usize);
     let mut stills = false;
     let mut bg_fmin = 250.;
+    let mut alt = true;
     let mut i = 3;
     while i + 1 < a.len() {
         let v: f64 = a[i + 1].parse()?;
@@ -51,6 +54,7 @@ fn main() -> Result<()> {
             "--frame" => still = v as usize,
             "--stills" => stills = v != 0.,
             "--bg-fmin" => bg_fmin = v,
+            "--alt" => alt = v != 0.,
             o => bail!("unknown option {o}"),
         }
         i += 2;
@@ -58,7 +62,15 @@ fn main() -> Result<()> {
     let h = hdf5::File::open(&a[1])?;
     let mut s = h.dataset("normalized_spectrum")?.read_raw::<f32>()?;
     let t = h.dataset("time_unix_s")?.read_raw::<f64>()?;
-    let r = h.dataset("range_km")?.read_raw::<f64>()?;
+    let el: f64 = h.attr("elevation_deg")?.read_scalar()?;
+    let az: f64 = h.attr("azimuth_deg")?.read_scalar()?;
+    let mut r = h.dataset("range_km")?.read_raw::<f64>()?;
+    if alt {
+        const RE: f64 = 6371.;
+        let se = el.to_radians().sin();
+        r.iter_mut().for_each(|x| *x = (RE * RE + *x * *x + 2. * RE * *x * se).sqrt() - RE);
+    }
+    let ylabel = if alt { "Altitude (km)" } else { "Range (km)" };
     let f = h.dataset("doppler_hz")?.read_raw::<f64>()?;
     let avg: f64 = h.attr("average_s")?.read_scalar()?;
     let (nw, ng, nf) = (t.len(), r.len(), f.len());
@@ -120,7 +132,7 @@ fn main() -> Result<()> {
                 v.push(if x.is_finite() { x.max(0.) } else { f64::NAN });
             }
         }
-        let mut ax = Axes::new([ff[0], ff[ff.len() - 1]], [rr[0], rr[rr.len() - 1]], "Doppler (Hz)", "Range (km)");
+        let mut ax = Axes::new([ff[0], ff[ff.len() - 1]], [rr[0], rr[rr.len() - 1]], "Doppler (Hz)", ylabel);
         ax.xticks = nice_ticks(ff[0], ff[ff.len() - 1], 5);
         ax.yticks = nice_ticks(rr[0], rr[rr.len() - 1], 5);
         let mut p = Panel::new(Rect::new(19., 10., 105., 80.), ax);
@@ -139,7 +151,7 @@ fn main() -> Result<()> {
         let t0 = DateTime::from_timestamp((t[w] - avg / 2.) as i64, 0).unwrap();
         let t1 = DateTime::from_timestamp((t[w] + avg / 2.) as i64, 0).unwrap();
         fig.labels.push(Label::new(
-            format!("{}--{} UTC", t0.format("%Y-%m-%d %H:%M"), t1.format("%H:%M")),
+            format!("{}--{} UTC, az {az:.0}°, el {el:.0}°", t0.format("%Y-%m-%d %H:%M"), t1.format("%H:%M")),
             72.,
             4.,
         ));
