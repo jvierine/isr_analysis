@@ -200,6 +200,16 @@ struct Index {
     gate: f64,
     anchor: f64,
     blocks: usize,
+    block_s: f64,
+}
+fn block_seconds() -> Result<f64> {
+    let s = std::env::var("SYISR_LHW_BLOCK_S")
+        .ok()
+        .map(|v| v.parse::<f64>())
+        .transpose()?
+        .unwrap_or(300.);
+    ensure!(s >= 10. && s.fract() == 0., "SYISR_LHW_BLOCK_S must be a whole number of seconds >= 10");
+    Ok(s)
 }
 impl Index {
     fn read(p: &str) -> Result<Self> {
@@ -207,7 +217,15 @@ impl Index {
         let meta: serde_json::Value =
             serde_json::from_slice(&h.dataset("metadata_json_utf8")?.read_raw::<u8>()?)?;
         let time = h.dataset("cycle_time_utc_s")?.read_raw::<f64>()?;
-        let anchor = (time[0] / 300.).floor() * 300.;
+        // Wall-clock block length. 300 s keeps the historical UTC-floor
+        // anchor; shorter blocks start at the first whole block after the
+        // first complete cycle so no leading block is nearly empty.
+        let block_s = block_seconds()?;
+        let anchor = if block_s == 300. {
+            (time[0] / 300.).floor() * 300.
+        } else {
+            (time[0] / block_s).ceil() * block_s
+        };
         let end = time.chunks(2).map(|t| t[1]).fold(0f64, f64::max);
         Ok(Self {
             files: serde_json::from_slice(&h.dataset("files_json_utf8")?.read_raw::<u8>()?)?,
@@ -219,7 +237,8 @@ impl Index {
             n: meta["samples"].as_u64().unwrap() as usize,
             gate: meta["gate_front_us"].as_f64().unwrap(),
             anchor,
-            blocks: ((end - anchor) / 300.).floor() as usize,
+            blocks: ((end - anchor) / block_s).floor() as usize,
+            block_s,
         })
     }
 }
@@ -244,8 +263,8 @@ fn beam_product(
     b: usize,
     ng: usize,
 ) -> Result<Product> {
-    let start = ix.anchor + block as f64 * 300.;
-    let stop = start + 300.;
+    let start = ix.anchor + block as f64 * ix.block_s;
+    let stop = start + ix.block_s;
     let chosen: Vec<_> = (0..ix.beam.len())
         .filter(|&i| {
             ix.beam[i] as usize == b && ix.time[i * 2] >= start && ix.time[i * 2 + 1] < stop
@@ -440,8 +459,8 @@ fn worker(index: &str, phase: &str, out: &str) -> Result<()> {
         let h = H5::create(&tmp)?;
         h.new_dataset_builder()
             .with_data(&[
-                ix.anchor + block as f64 * 300.,
-                ix.anchor + (block + 1) as f64 * 300.,
+                ix.anchor + block as f64 * ix.block_s,
+                ix.anchor + (block + 1) as f64 * ix.block_s,
             ])
             .create("interval_utc_s")?;
         let ranges: Vec<_> = (0..ng)
