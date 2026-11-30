@@ -27,7 +27,7 @@ use num_complex::Complex32;
 use rayon::prelude::*;
 use rustfft::FftPlanner;
 use std::collections::BTreeMap;
-use std::{env, fs::File, io::BufReader};
+use std::{env, fs::File};
 use syisr_dregion::*;
 
 const C: f64 = 299_792_458.;
@@ -74,7 +74,7 @@ fn median(v: &mut [f64]) -> f64 {
 }
 
 fn process(path: &str, c: &Cfg) -> Result<FileOut> {
-    let mut w = FrameWalker::new(BufReader::with_capacity(32 << 20, File::open(path)?));
+    let mut w = FrameWalker::new(File::open(path)?);
     let mut fft = FftPlanner::<f32>::new();
     let fwd = fft.plan_fft_forward(c.nfft);
     let hann: Vec<f32> = (0..c.nfft)
