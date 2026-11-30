@@ -17,7 +17,7 @@ block=${5:-60}; window=${6:-5}; fps=${7:-2}
 export PATH=$FFMPEG_DIR:$SLURM_BIN:$HOME/texlive/bin/x86_64-linux:$HOME/.cargo/bin:$CONDA_ROOT/bin:$PATH
 export LC_ALL=C LANG=C OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=8
 export HDF5_DIR=$CONDA_ROOT RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$CONDA_ROOT/lib"
-export SYISR_LHW_BLOCK_S=$block SOURCE_GIT_COMMIT=$(git -C "$root/source" rev-parse HEAD)
+export SYISR_LHW_BLOCK_S=$block SOURCE_GIT_COMMIT=$(cd "$root/source" && git rev-parse HEAD)
 mkdir -p "$root"/{logs,bin,full}
 trap 'date -u >"$root/FAILED"' ERR
 src="$root/source/syisr/lhw_ac"
