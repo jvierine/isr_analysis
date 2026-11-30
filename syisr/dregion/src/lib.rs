@@ -228,3 +228,112 @@ mod tests {
         assert!(y.iter().enumerate().all(|(i, v)| (9..=11).contains(&i) || v.norm() <= 2.));
     }
 }
+
+/// Walks frames whose pulse count K (and therefore size) changes from frame to
+/// frame, as in the 2025 recordings. The next frame is located by searching for
+/// a parsable header within a few samples of 1024 + K*ns*8 bytes, so per-pulse
+/// padding (observed -2..+2 samples) is measured rather than assumed. Pulses
+/// are returned with the header sample count, starting at each pulse slot.
+pub struct FrameWalker<R: Read + Seek> {
+    r: R,
+    buf: Vec<u8>,
+    pub frames: u64,
+    pub lost_bytes: u64,
+    last_spp: Option<usize>,
+}
+
+impl<R: Read + Seek> FrameWalker<R> {
+    pub fn new(r: R) -> Self {
+        Self { r, buf: vec![], frames: 0, lost_bytes: 0, last_spp: None }
+    }
+
+    fn resync(&mut self) -> Result<bool> {
+        let start = self.r.stream_position()?;
+        let mut block = vec![0u8; 8 << 20];
+        loop {
+            let pos = self.r.stream_position()?;
+            let n = read_full(&mut self.r, &mut block)?;
+            if n < HEADER {
+                return Ok(false);
+            }
+            let mut i = 0;
+            while let Some(j) = find(&block[..n], i) {
+                if j + HEADER <= n && Header::parse(&block[j..j + HEADER]).is_ok() {
+                    self.r.seek(SeekFrom::Start(pos + j as u64))?;
+                    self.lost_bytes += pos + j as u64 - start;
+                    return Ok(true);
+                }
+                i = j + 1;
+            }
+            if n < block.len() {
+                return Ok(false);
+            }
+            self.r.seek(SeekFrom::Start(pos + n as u64 - 3))?;
+        }
+    }
+
+    /// Next frame header, its K pulses and the measured samples per pulse slot.
+    pub fn next(&mut self, pulses: &mut Vec<Vec<Complex32>>) -> Result<Option<(Header, usize)>> {
+        loop {
+            let pos = self.r.stream_position()?;
+            let mut hb = [0u8; HEADER];
+            if read_full(&mut self.r, &mut hb)? < HEADER {
+                return Ok(None);
+            }
+            let h = match Header::parse(&hb) {
+                Ok(h) => h,
+                Err(_) => {
+                    self.r.seek(SeekFrom::Start(pos + 1))?;
+                    if !self.resync()? {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+            };
+            let k = h.pulses_per_frame;
+            let slack = 8 * 8 * k; // +-8 samples per pulse
+            let nominal = k * h.samples * 8;
+            let want = nominal + slack + HEADER;
+            self.buf.resize(want, 0);
+            let n = read_full(&mut self.r, &mut self.buf)?;
+            // Candidate payload sizes in whole samples per pulse, nearest first.
+            let mut spp = None;
+            for d in [0i64, 2, 1, -2, -1, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8] {
+                let s = h.samples as i64 + d;
+                if s <= 0 {
+                    continue;
+                }
+                let o = (s as usize) * 8 * k;
+                if o + HEADER <= n && Header::parse(&self.buf[o..o + HEADER]).is_ok() {
+                    spp = Some(s as usize);
+                    break;
+                }
+            }
+            let spp = match spp.or(if n < want { self.last_spp } else { None }) {
+                Some(s) if s * 8 * k <= n => s,
+                _ => {
+                    self.r.seek(SeekFrom::Start(pos + 1))?;
+                    if !self.resync()? {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+            };
+            self.last_spp = Some(spp);
+            self.r.seek(SeekFrom::Start(pos + (HEADER + spp * 8 * k) as u64))?;
+            let ns = h.samples.min(spp);
+            pulses.resize(k, vec![]);
+            for (j, p) in pulses.iter_mut().enumerate() {
+                let o = j * spp * 8;
+                p.clear();
+                p.extend(self.buf[o..o + ns * 8].chunks_exact(8).map(|b| {
+                    let q = i32::from_le_bytes(b[..4].try_into().unwrap());
+                    let i = i32::from_le_bytes(b[4..].try_into().unwrap());
+                    Complex32::new(i as f32, q as f32)
+                }));
+            }
+            self.frames += 1;
+            return Ok(Some((h, spp)));
+        }
+    }
+}
