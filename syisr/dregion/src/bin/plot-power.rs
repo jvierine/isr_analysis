@@ -1,9 +1,11 @@
 //! Range-time power (one panel per beam) from a syisr-dregion product.
 //!
 //!   plot-power IN.h5 OUT_PREFIX [--rmin KM] [--rmax KM] [--noise-from KM]
+//!              [--noise-to KM] [--vmin DB] [--vmax DB]
 //!
 //! Shown is 10 log10(P / N) where N is the per-window median power over gates
-//! beyond --noise-from (default: farthest 20 percent of the range span).
+//! in [--noise-from, --noise-to] (default 30-50 km, between tropospheric and
+//! mesospheric echoes; far gates can contain daytime ionospheric scatter).
 //! Missing windows are left blank.
 use anyhow::{ensure, Result};
 use rustplotlib::*;
@@ -31,7 +33,8 @@ fn pct(v: &mut Vec<f64>, q: f64) -> f64 {
 fn main() -> Result<()> {
     let a: Vec<String> = env::args().collect();
     ensure!(a.len() >= 3, "plot-power IN.h5 OUT_PREFIX [--rmin KM] [--rmax KM] [--noise-from KM]");
-    let (mut rmin, mut rmax, mut noise_from) = (f64::NEG_INFINITY, f64::INFINITY, f64::NAN);
+    let (mut rmin, mut rmax, mut noise_from, mut noise_to) = (f64::NEG_INFINITY, f64::INFINITY, 30., 50.);
+    let (mut vmin, mut vmax) = (f64::NAN, f64::NAN);
     let mut i = 3;
     while i + 1 < a.len() {
         let v: f64 = a[i + 1].parse()?;
@@ -39,6 +42,9 @@ fn main() -> Result<()> {
             "--rmin" => rmin = v,
             "--rmax" => rmax = v,
             "--noise-from" => noise_from = v,
+            "--noise-to" => noise_to = v,
+            "--vmin" => vmin = v,
+            "--vmax" => vmax = v,
             o => anyhow::bail!("unknown option {o}"),
         }
         i += 2;
@@ -52,12 +58,10 @@ fn main() -> Result<()> {
     let r = h.dataset("range_km")?.read_raw::<f64>()?;
     let avg: f64 = h.attr("average_s")?.read_scalar()?;
     let ng = r.len();
-    if noise_from.is_nan() {
-        noise_from = r[0] + 0.8 * (r[ng - 1] - r[0]);
-    }
     let rows: Vec<usize> = (0..ng).filter(|&k| r[k] >= rmin && r[k] <= rmax).collect();
     ensure!(!rows.is_empty(), "no gates in range");
-    let noise_gates: Vec<usize> = (0..ng).filter(|&k| r[k] >= noise_from).collect();
+    let noise_gates: Vec<usize> = (0..ng).filter(|&k| r[k] >= noise_from && r[k] <= noise_to).collect();
+    ensure!(!noise_gates.is_empty(), "no gates in noise window");
     let mut beams: Vec<u8> = beam.clone();
     beams.sort();
     beams.dedup();
@@ -91,7 +95,9 @@ fn main() -> Result<()> {
     }
     let lo = pct(&mut all.clone(), 0.02).max(-3.);
     let hi = pct(&mut all, 0.998);
-    let rng = [lo.floor(), hi.ceil().max(lo.floor() + 1.)];
+    let lo = if vmin.is_nan() { lo.floor() } else { vmin };
+    let hi = if vmax.is_nan() { hi.ceil() } else { vmax };
+    let rng = [lo, hi.max(lo + 1.)];
 
     let rowh = 30.;
     let top0 = 4.;
@@ -108,12 +114,15 @@ fn main() -> Result<()> {
         let mut ax = Axes::new([x0, x1], [rr[0], rr[rr.len() - 1]], if last { "Time (UTC h)" } else { "" }, "Range (km)");
         ax.xticks = if last { xt.clone() } else { vec![] };
         let top = top0 + j as f64 * rowh;
-        let mut pn = Panel::new(Rect::new(18., top, 140., rowh - 5.), ax);
+        let mut pn = Panel::new(Rect::new(19., top, 133., rowh - 5.), ax);
         pn.push(Layer::Pcolormesh(Field::new(edges(&th), edges(&rr), v, sc)?));
         fig.panels.push(pn);
-        fig.labels.push(Label::new(format!(r"beam {b}: az {paz:.0}$^\circ$ el {pel:.0}$^\circ$"), 50., top + 3.));
+        fig.labels.push(Label::new(format!(r"beam {b}: az {paz:.0}$^\circ$ el {pel:.0}$^\circ$"), 84., top + 3.));
     }
-    let cb = Colorbar::new(Rect::new(162., top0, 3., rowh * nf as f64 - 5.), sc, "SNR (dB)", vec![]);
+    let cb = Colorbar::new(Rect::new(156., top0, 3., rowh * nf as f64 - 5.), sc, "SNR (dB)", {
+        let st = if rng[1] - rng[0] > 20. { 10. } else if rng[1] - rng[0] > 8. { 2. } else { 1. };
+        ((rng[0] / st).ceil() as i64..=(rng[1] / st).floor() as i64).map(|k| k as f64 * st).collect()
+    });
     fig.colorbars.push(cb);
     fig.save(&format!("{}.png", a[2]))?;
     fig.save(&format!("{}.pdf", a[2]))?;
