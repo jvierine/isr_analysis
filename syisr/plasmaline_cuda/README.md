@@ -47,3 +47,21 @@ The HDF5 product records accepted counts by range, accepted counts by code
 phase and range, and the packed gate mask. An IPP counted as accepted in a
 plot header may contribute only some ranges. Use the per-range counts for
 exposure and uncertainty.
+
+### Movie from completed minutes
+
+Render every completed two-receiver minute (no CUDA reprocessing) with the
+σ = 10 bin Gaussian high-pass, a 500 km range limit and per-range median
+exposure labels. Run the frame step in parallel, then encode:
+
+```bash
+python render_movie.py plan --output /path/to/output --movie /path/to/movie
+for n in $(seq 0 31); do
+  python render_movie.py frames --movie /path/to/movie --shard $n --shards 32 \
+    --limits /path/to/reference/profile-01-native.h5 &
+done; wait
+python render_movie.py encode --movie /path/to/movie
+```
+
+`--limits` points at a native display file whose `color_limits_db` fixes a
+shared color scale across all frames.
