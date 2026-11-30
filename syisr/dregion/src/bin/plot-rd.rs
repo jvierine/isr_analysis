@@ -1,7 +1,7 @@
 //! Range-Doppler animation of background-removed spectra from syisr-dregion-rd.
 //!
 //!   plot-rd IN.h5 OUT_PREFIX [--rmin KM] [--rmax KM] [--fmax HZ] [--vmax X]
-//!           [--fps F] [--frame J] [--stills 1] [--bg-fmin HZ]
+//!           [--fps F] [--frame J] [--stills 1] [--bg-fmin HZ] [--beam B]
 //!
 //! Left: (S - N(f)) / mean N per range gate and Doppler bin, minus a per-gate
 //! baseline: the median over Doppler bins with |f| > --bg-fmin (default 250 Hz;
@@ -13,7 +13,9 @@
 //! axis is altitude over a spherical Earth from the beam elevation (--alt 0
 //! plots range instead); --rmin/--rmax apply to that axis. --db 1 shows both
 //! panels in dB (floor --vmin dB, default -20), for ranges that include the
-//! much stronger tropospheric echoes.
+//! much stronger tropospheric echoes. --beam selects the pointing direction
+//! (index into beam_azimuth_deg/beam_elevation_deg, default 0); windows
+//! without data for that beam are skipped.
 use anyhow::{bail, ensure, Result};
 use chrono::DateTime;
 use rustplotlib::*;
@@ -46,6 +48,7 @@ fn main() -> Result<()> {
     let mut alt = true;
     let mut db = false;
     let mut vmin = -20.;
+    let mut beam = 0usize;
     let mut i = 3;
     while i + 1 < a.len() {
         let v: f64 = a[i + 1].parse()?;
@@ -61,15 +64,18 @@ fn main() -> Result<()> {
             "--alt" => alt = v != 0.,
             "--db" => db = v != 0.,
             "--vmin" => vmin = v,
+            "--beam" => beam = v as usize,
             o => bail!("unknown option {o}"),
         }
         i += 2;
     }
     let h = hdf5::File::open(&a[1])?;
-    let mut s = h.dataset("normalized_spectrum")?.read_raw::<f32>()?;
-    let t = h.dataset("time_unix_s")?.read_raw::<f64>()?;
-    let el: f64 = h.attr("elevation_deg")?.read_scalar()?;
-    let az: f64 = h.attr("azimuth_deg")?.read_scalar()?;
+    let all = h.dataset("normalized_spectrum")?.read_raw::<f32>()?;
+    let t_all = h.dataset("time_unix_s")?.read_raw::<f64>()?;
+    let baz = h.dataset("beam_azimuth_deg")?.read_raw::<f64>()?;
+    let bel = h.dataset("beam_elevation_deg")?.read_raw::<f64>()?;
+    ensure!(beam < baz.len(), "beam {beam} not in file ({} beams)", baz.len());
+    let (az, el) = (baz[beam], bel[beam]);
     let mut r = h.dataset("range_km")?.read_raw::<f64>()?;
     if alt {
         const RE: f64 = 6371.;
@@ -79,8 +85,16 @@ fn main() -> Result<()> {
     let ylabel = if alt { "Altitude (km)" } else { "Range (km)" };
     let f = h.dataset("doppler_hz")?.read_raw::<f64>()?;
     let avg: f64 = h.attr("average_s")?.read_scalar()?;
-    let (nw, ng, nf) = (t.len(), r.len(), f.len());
-    ensure!(s.len() == nw * ng * nf, "shape");
+    let (ng, nf) = (r.len(), f.len());
+    let nw_all = t_all.len();
+    ensure!(all.len() == baz.len() * nw_all * ng * nf, "shape");
+    let cube = &all[beam * nw_all * ng * nf..(beam + 1) * nw_all * ng * nf];
+    // Keep only windows that have data for this beam.
+    let keep: Vec<usize> = (0..nw_all).filter(|&w| cube[w * ng * nf..(w + 1) * ng * nf].iter().any(|x| x.is_finite())).collect();
+    ensure!(!keep.is_empty(), "no data for beam {beam}");
+    let t: Vec<f64> = keep.iter().map(|&w| t_all[w]).collect();
+    let mut s: Vec<f32> = keep.iter().flat_map(|&w| cube[w * ng * nf..(w + 1) * ng * nf].iter().copied()).collect();
+    let nw = t.len();
     if bg_fmin > 0. {
         let out: Vec<usize> = (0..nf).filter(|&k| f[k].abs() > bg_fmin).collect();
         ensure!(out.len() >= 4, "too few Doppler bins beyond --bg-fmin");
@@ -165,7 +179,7 @@ fn main() -> Result<()> {
         let t0 = DateTime::from_timestamp((t[w] - avg / 2.) as i64, 0).unwrap();
         let t1 = DateTime::from_timestamp((t[w] + avg / 2.) as i64, 0).unwrap();
         fig.labels.push(Label::new(
-            format!("{}--{} UTC, az {az:.0}°, el {el:.0}°", t0.format("%Y-%m-%d %H:%M"), t1.format("%H:%M")),
+            format!("{}--{} UTC, {}", t0.format("%Y-%m-%d %H:%M"), t1.format("%H:%M"), if el > 89. { "vertical".to_string() } else { format!("az {az:.0}°, el {el:.0}°") }),
             72.,
             4.,
         ));

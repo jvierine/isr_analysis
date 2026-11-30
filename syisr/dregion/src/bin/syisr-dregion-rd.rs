@@ -18,6 +18,11 @@
 //! sigma are dilated by the full code length to cover range sidelobes. A block
 //! with more than 20 percent of its gates flagged is dropped entirely.
 //!
+//! Beams: frames are grouped by pointing direction (all elevations above 89
+//! degrees count as vertical). A pointing change restarts the Doppler block,
+//! rejection statistics are computed per beam, and every output array has a
+//! leading beam dimension; windows with no data for a beam are NaN.
+//!
 //! Background: the per-window noise spectrum N(f) is the median over gates in
 //! the --noise range window; the stored normalized spectrum is
 //! (S(r,f) - N(f)) / mean_f N(f). No hardware delay, Doppler-sign or absolute
@@ -57,7 +62,7 @@ struct Geometry {
 }
 
 struct FileOut {
-    windows: BTreeMap<i64, Acc>,
+    windows: BTreeMap<(Beam, i64), Acc>,
     geom: Option<(Header, usize, usize)>,
     blocks: u64,
     rejected_cells: u64,
@@ -66,6 +71,16 @@ struct FileOut {
     frames: u64,
     skipped_frames: u64,
     lost_bytes: u64,
+}
+
+/// Pointing key in 0.1 degree units; vertical beams share one key.
+type Beam = (i32, i32);
+fn beam_of(h: &Header) -> Beam {
+    if h.elevation_deg > 89. {
+        (0, 900)
+    } else {
+        ((h.azimuth_deg * 10.).round() as i32, (h.elevation_deg * 10.).round() as i32)
+    }
 }
 
 fn median(v: &mut [f64]) -> f64 {
@@ -86,7 +101,8 @@ fn process(path: &str, c: &Cfg) -> Result<FileOut> {
     let mut block_t0 = 0.;
     let mut last_t = f64::NAN;
     // Per-block spectra kept for the whole file so thresholds use file statistics.
-    let mut specs: Vec<(f64, Vec<f32>)> = vec![];
+    let mut specs: Vec<(Beam, f64, Vec<f32>)> = vec![];
+    let mut cur_beam: Option<Beam> = None;
     let (mut gaps, mut skipped) = (0u64, 0u64);
     while let Some((h, _spp)) = w.next(&mut pulses)? {
         if (h.pulse_width_us - c.pw).abs() > 0.5 {
@@ -105,6 +121,11 @@ fn process(path: &str, c: &Cfg) -> Result<FileOut> {
             h.samples == g.h.samples && h.sample_rate_hz == g.h.sample_rate_hz && h.ipp_us == g.h.ipp_us,
             "{path}: D-region mode changed inside file"
         );
+        let beam = beam_of(&h);
+        if cur_beam != Some(beam) {
+            block.clear();
+            cur_beam = Some(beam);
+        }
         for (k, p) in pulses.iter().enumerate() {
             let t = h.time_unix_s + k as f64 * h.ipp_us * 1e-6;
             if !block.is_empty() && ((t - last_t) * 1e6 - h.ipp_us).abs() > 30. {
@@ -132,7 +153,7 @@ fn process(path: &str, c: &Cfg) -> Result<FileOut> {
                         s[gi * c.nfft + (f + c.nfft / 2) % c.nfft] += col[f].norm_sqr() / g.sub as f32;
                     }
                 }
-                specs.push((block_t0 + c.nfft as f64 * h.ipp_us * 0.5e-6, s));
+                specs.push((beam, block_t0 + c.nfft as f64 * h.ipp_us * 0.5e-6, s));
                 block.clear();
             }
         }
@@ -157,35 +178,43 @@ fn process(path: &str, c: &Cfg) -> Result<FileOut> {
     let range_km = |gi: usize| C / 2. * (g.h.gate_front_us * 1e-6 + (gi * g.sub) as f64 / g.h.sample_rate_hz) / 1e3;
     let power: Vec<Vec<f64>> = specs
         .iter()
-        .map(|(_, s)| (0..g.ngate).map(|gi| s[gi * nf..(gi + 1) * nf].iter().map(|&v| v as f64).sum()).collect())
+        .map(|(_, _, s)| (0..g.ngate).map(|gi| s[gi * nf..(gi + 1) * nf].iter().map(|&v| v as f64).sum()).collect())
         .collect();
     let mut flag = vec![vec![false; g.ngate]; nb];
     let code_gates = (g.taps.len() + g.sub - 1) / g.sub;
-    for gi in (0..g.ngate).filter(|&gi| range_km(gi) >= c.clean_from_km) {
-        let mut col: Vec<f64> = power.iter().map(|p| p[gi]).collect();
-        let m = median(&mut col);
-        let mut dev: Vec<f64> = power.iter().map(|p| (p[gi] - m).abs()).collect();
-        let sig = 1.4826 * median(&mut dev);
-        for b in 0..nb {
-            let z = (power[b][gi] - m) / sig.max(1e-30);
-            if z > c.thresh {
-                let dg = if z > 100. { code_gates } else { 2 };
-                for bb in b.saturating_sub(1)..=(b + 1).min(nb - 1) {
-                    for gg in gi.saturating_sub(dg)..=(gi + dg).min(g.ngate - 1) {
-                        flag[bb][gg] = true;
+    let mut beams: Vec<Beam> = specs.iter().map(|x| x.0).collect();
+    beams.sort();
+    beams.dedup();
+    for beam in beams {
+        // Blocks of this beam, in time order; dilation in time stays within the beam.
+        let idx: Vec<usize> = (0..nb).filter(|&b| specs[b].0 == beam).collect();
+        let n = idx.len();
+        for gi in (0..g.ngate).filter(|&gi| range_km(gi) >= c.clean_from_km) {
+            let mut col: Vec<f64> = idx.iter().map(|&b| power[b][gi]).collect();
+            let m = median(&mut col);
+            let mut dev: Vec<f64> = idx.iter().map(|&b| (power[b][gi] - m).abs()).collect();
+            let sig = 1.4826 * median(&mut dev);
+            for j in 0..n {
+                let z = (power[idx[j]][gi] - m) / sig.max(1e-30);
+                if z > c.thresh {
+                    let dg = if z > 100. { code_gates } else { 2 };
+                    for jj in j.saturating_sub(1)..=(j + 1).min(n - 1) {
+                        for gg in gi.saturating_sub(dg)..=(gi + dg).min(g.ngate - 1) {
+                            flag[idx[jj]][gg] = true;
+                        }
                     }
                 }
             }
         }
     }
-    for (b, (t, s)) in specs.iter().enumerate() {
+    for (b, (beam, t, s)) in specs.iter().enumerate() {
         let nflag = flag[b].iter().filter(|&&x| x).count();
         if nflag as f64 > 0.2 * g.ngate as f64 {
             out.rejected_blocks += 1;
             continue;
         }
         out.rejected_cells += nflag as u64;
-        let key = (t / c.avg).floor() as i64;
+        let key = (*beam, (t / c.avg).floor() as i64);
         let a = out.windows.entry(key).or_insert_with(|| Acc {
             spec: vec![0.; g.ngate * nf],
             n: vec![0; g.ngate],
@@ -251,7 +280,7 @@ fn main() -> Result<()> {
         .iter()
         .find_map(|o| o.geom.clone())
         .ok_or_else(|| anyhow::anyhow!("no frames with pulse width {}", c.pw))?;
-    let mut merged: BTreeMap<i64, Acc> = BTreeMap::new();
+    let mut merged: BTreeMap<(Beam, i64), Acc> = BTreeMap::new();
     for o in &outs {
         if let Some((h, s, n)) = &o.geom {
             ensure!(h.samples == h0.samples && *s == sub && *n == ngate, "files mix configurations");
@@ -277,10 +306,19 @@ fn main() -> Result<()> {
         .collect();
     let noise_gates: Vec<usize> = (0..ngate).filter(|&g| range_km[g] >= nlo && range_km[g] <= nhi).collect();
     ensure!(!noise_gates.is_empty(), "no gates in noise window");
-    let nw = merged.len();
-    let (mut spec, mut norm, mut noise, mut t, mut tc, mut nacc, mut nblk) =
-        (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
-    for (k, w) in &merged {
+    let mut beams: Vec<Beam> = merged.keys().map(|k| k.0).collect();
+    beams.sort();
+    beams.dedup();
+    let mut wins: Vec<i64> = merged.keys().map(|k| k.1).collect();
+    wins.sort();
+    wins.dedup();
+    let (nbeam, nw) = (beams.len(), wins.len());
+    let (mut spec, mut norm, mut noise, mut tc, mut nacc, mut nblk) =
+        (vec![], vec![], vec![], vec![], vec![], vec![]);
+    let t: Vec<f64> = wins.iter().map(|&k| (k as f64 + 0.5) * c.avg).collect();
+    let empty = Acc { spec: vec![0.; ngate * nf], n: vec![0; ngate], blocks: 0, t_sum: 0. };
+    for (beam, k) in beams.iter().flat_map(|b| wins.iter().map(move |k| (*b, *k))) {
+        let w = merged.get(&(beam, k)).unwrap_or(&empty);
         let mut s = vec![f32::NAN; ngate * nf];
         for g in 0..ngate {
             if w.n[g] > 0 {
@@ -299,19 +337,22 @@ fn main() -> Result<()> {
         norm.extend((0..ngate * nf).map(|i| ((s[i] as f64 - nz[i % nf]) / nmean) as f32));
         spec.extend(s);
         noise.extend(nz.iter().map(|&x| x as f32));
-        t.push((*k as f64 + 0.5) * c.avg);
-        tc.push(w.t_sum / w.blocks.max(1) as f64);
+        tc.push(if w.blocks > 0 { w.t_sum / w.blocks as f64 } else { f64::NAN });
         nacc.extend(w.n.iter().copied());
         nblk.push(w.blocks);
     }
     let o = hdf5::File::create(&a[1])?;
-    o.new_dataset::<f32>().shape([nw, ngate, nf]).create("spectrum")?.write_raw(&spec)?;
-    o.new_dataset::<f32>().shape([nw, ngate, nf]).create("normalized_spectrum")?.write_raw(&norm)?;
-    o.new_dataset::<f32>().shape([nw, nf]).create("noise_spectrum")?.write_raw(&noise)?;
+    o.new_dataset::<f32>().shape([nbeam, nw, ngate, nf]).create("spectrum")?.write_raw(&spec)?;
+    o.new_dataset::<f32>().shape([nbeam, nw, ngate, nf]).create("normalized_spectrum")?.write_raw(&norm)?;
+    o.new_dataset::<f32>().shape([nbeam, nw, nf]).create("noise_spectrum")?.write_raw(&noise)?;
     o.new_dataset::<f64>().shape([nw]).create("time_unix_s")?.write_raw(&t)?;
-    o.new_dataset::<f64>().shape([nw]).create("mean_block_time_unix_s")?.write_raw(&tc)?;
-    o.new_dataset::<u64>().shape([nw, ngate]).create("accepted_blocks")?.write_raw(&nacc)?;
-    o.new_dataset::<u64>().shape([nw]).create("blocks")?.write_raw(&nblk)?;
+    o.new_dataset::<f64>().shape([nbeam, nw]).create("mean_block_time_unix_s")?.write_raw(&tc)?;
+    o.new_dataset::<u64>().shape([nbeam, nw, ngate]).create("accepted_blocks")?.write_raw(&nacc)?;
+    o.new_dataset::<u64>().shape([nbeam, nw]).create("blocks")?.write_raw(&nblk)?;
+    let baz: Vec<f64> = beams.iter().map(|b| b.0 as f64 / 10.).collect();
+    let bel: Vec<f64> = beams.iter().map(|b| b.1 as f64 / 10.).collect();
+    o.new_dataset::<f64>().shape([nbeam]).create("beam_azimuth_deg")?.write_raw(&baz)?;
+    o.new_dataset::<f64>().shape([nbeam]).create("beam_elevation_deg")?.write_raw(&bel)?;
     o.new_dataset::<f64>().shape([ngate]).create("range_km")?.write_raw(&range_km)?;
     o.new_dataset::<f64>().shape([nf]).create("doppler_hz")?.write_raw(&freq)?;
     for (name, v) in [
@@ -328,8 +369,6 @@ fn main() -> Result<()> {
         ("reject_from_km", c.clean_from_km),
         ("noise_from_km", nlo),
         ("noise_to_km", nhi),
-        ("elevation_deg", h0.elevation_deg),
-        ("azimuth_deg", h0.azimuth_deg),
     ] {
         o.new_attr::<f64>().create(name)?.write_scalar(&v)?;
     }
@@ -345,6 +384,6 @@ fn main() -> Result<()> {
     ] {
         o.new_attr::<f64>().create(name)?.write_scalar(&v)?;
     }
-    eprintln!("wrote {nw} windows x {ngate} gates x {nf} Doppler bins to {}", a[1]);
+    eprintln!("wrote {nbeam} beams x {nw} windows x {ngate} gates x {nf} Doppler bins to {}", a[1]);
     Ok(())
 }
