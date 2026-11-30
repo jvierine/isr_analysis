@@ -13,7 +13,7 @@ with h5py.File(sys.argv[1]) as h:
 assert angles.shape==(5,2)
 site=m.ecef(18.34,109.62,0);enu=m.basis(18.34,109.62);rows=[]
 # IGRF epoch: noon UTC on the recording's first UTC day.
-with h5py.File(sys.argv[1]) as h:t0=float(h['cycle_time_utc_s'][0]) if 'cycle_time_utc_s' in h else datetime(2026,11,19,12).timestamp()
+with h5py.File(sys.argv[1]) as h:t0=float(h['cycle_time_utc_s'][0,0]) if 'cycle_time_utc_s' in h else datetime(2026,11,19,12).timestamp()
 d0=datetime.utcfromtimestamp(t0);date=datetime(d0.year,d0.month,d0.day,12)
 for i,(az,el) in enumerate(angles):
  aa,ee=np.deg2rad([az,el]);u=np.array([np.sin(aa)*np.cos(ee),np.cos(aa)*np.cos(ee),np.sin(ee)])@enu
