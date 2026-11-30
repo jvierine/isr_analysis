@@ -233,57 +233,81 @@ mod tests {
 /// frame, as in the 2025 recordings. The next frame is located by searching for
 /// a parsable header within a few samples of 1024 + K*ns*8 bytes, so per-pulse
 /// padding (observed -2..+2 samples) is measured rather than assumed. Pulses
-/// are returned with the header sample count, starting at each pulse slot.
-pub struct FrameWalker<R: Read + Seek> {
+/// are returned with min(header count, slot length) samples from each slot.
+/// Reads sequentially through its own buffer (no seeks).
+pub struct FrameWalker<R: Read> {
     r: R,
-    buf: Vec<u8>,
+    data: Vec<u8>,
+    start: usize,
+    eof: bool,
     pub frames: u64,
     pub lost_bytes: u64,
     last_spp: Option<usize>,
 }
 
-impl<R: Read + Seek> FrameWalker<R> {
+impl<R: Read> FrameWalker<R> {
     pub fn new(r: R) -> Self {
-        Self { r, buf: vec![], frames: 0, lost_bytes: 0, last_spp: None }
+        Self { r, data: vec![], start: 0, eof: false, frames: 0, lost_bytes: 0, last_spp: None }
     }
 
-    fn resync(&mut self) -> Result<bool> {
-        let start = self.r.stream_position()?;
-        let mut block = vec![0u8; 8 << 20];
-        loop {
-            let pos = self.r.stream_position()?;
-            let n = read_full(&mut self.r, &mut block)?;
-            if n < HEADER {
-                return Ok(false);
+    /// Make at least `need` bytes available from `start` unless EOF; returns available.
+    fn fill(&mut self, need: usize) -> Result<usize> {
+        while self.data.len() - self.start < need && !self.eof {
+            if self.start > 0 {
+                self.data.drain(..self.start);
+                self.start = 0;
             }
-            let mut i = 0;
-            while let Some(j) = find(&block[..n], i) {
-                if j + HEADER <= n && Header::parse(&block[j..j + HEADER]).is_ok() {
-                    self.r.seek(SeekFrom::Start(pos + j as u64))?;
-                    self.lost_bytes += pos + j as u64 - start;
+            let old = self.data.len();
+            let chunk = (32 << 20).max(need - old);
+            self.data.resize(old + chunk, 0);
+            let n = read_full(&mut self.r, &mut self.data[old..])?;
+            self.data.truncate(old + n);
+            if n < chunk {
+                self.eof = true;
+            }
+        }
+        Ok(self.data.len() - self.start)
+    }
+
+    /// Advance `start` to the next parsable header after the current position.
+    fn resync(&mut self) -> Result<bool> {
+        let mut from = self.start + 1;
+        loop {
+            let avail = self.fill(1 << 20)?;
+            let end = self.start + avail;
+            let mut i = from;
+            while let Some(j) = find(&self.data[..end], i) {
+                if j + HEADER > end {
+                    break;
+                }
+                if Header::parse(&self.data[j..j + HEADER]).is_ok() {
+                    self.lost_bytes += (j - self.start) as u64;
+                    self.start = j;
                     return Ok(true);
                 }
                 i = j + 1;
             }
-            if n < block.len() {
+            if self.eof {
                 return Ok(false);
             }
-            self.r.seek(SeekFrom::Start(pos + n as u64 - 3))?;
+            // Discard what was searched, keeping a possible partial header.
+            let keep = end.saturating_sub(HEADER).max(self.start);
+            self.lost_bytes += (keep - self.start) as u64;
+            self.start = keep;
+            from = keep;
+            self.fill(avail + (1 << 20))?;
         }
     }
 
     /// Next frame header, its K pulses and the measured samples per pulse slot.
     pub fn next(&mut self, pulses: &mut Vec<Vec<Complex32>>) -> Result<Option<(Header, usize)>> {
         loop {
-            let pos = self.r.stream_position()?;
-            let mut hb = [0u8; HEADER];
-            if read_full(&mut self.r, &mut hb)? < HEADER {
+            if self.fill(HEADER)? < HEADER {
                 return Ok(None);
             }
-            let h = match Header::parse(&hb) {
+            let h = match Header::parse(&self.data[self.start..self.start + HEADER]) {
                 Ok(h) => h,
                 Err(_) => {
-                    self.r.seek(SeekFrom::Start(pos + 1))?;
                     if !self.resync()? {
                         return Ok(None);
                     }
@@ -291,12 +315,11 @@ impl<R: Read + Seek> FrameWalker<R> {
                 }
             };
             let k = h.pulses_per_frame;
-            let slack = 8 * 8 * k; // +-8 samples per pulse
-            let nominal = k * h.samples * 8;
-            let want = nominal + slack + HEADER;
-            self.buf.resize(want, 0);
-            let n = read_full(&mut self.r, &mut self.buf)?;
-            // Candidate payload sizes in whole samples per pulse, nearest first.
+            let want = HEADER + k * (h.samples + 8) * 8 + HEADER;
+            let avail = self.fill(want)?;
+            let p0 = self.start + HEADER;
+            let n = avail - HEADER;
+            let buf = &self.data[p0..p0 + n];
             let mut spp = None;
             for d in [0i64, 2, 1, -2, -1, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8] {
                 let s = h.samples as i64 + d;
@@ -304,34 +327,33 @@ impl<R: Read + Seek> FrameWalker<R> {
                     continue;
                 }
                 let o = (s as usize) * 8 * k;
-                if o + HEADER <= n && Header::parse(&self.buf[o..o + HEADER]).is_ok() {
+                if o + HEADER <= n && Header::parse(&buf[o..o + HEADER]).is_ok() {
                     spp = Some(s as usize);
                     break;
                 }
             }
-            let spp = match spp.or(if n < want { self.last_spp } else { None }) {
-                Some(s) if s * 8 * k <= n => s,
-                _ => {
-                    self.r.seek(SeekFrom::Start(pos + 1))?;
-                    if !self.resync()? {
-                        return Ok(None);
-                    }
-                    continue;
+            if spp.is_none() && self.eof {
+                spp = self.last_spp.filter(|&s| s * 8 * k <= n);
+            }
+            let Some(spp) = spp else {
+                if !self.resync()? {
+                    return Ok(None);
                 }
+                continue;
             };
             self.last_spp = Some(spp);
-            self.r.seek(SeekFrom::Start(pos + (HEADER + spp * 8 * k) as u64))?;
             let ns = h.samples.min(spp);
             pulses.resize(k, vec![]);
             for (j, p) in pulses.iter_mut().enumerate() {
                 let o = j * spp * 8;
                 p.clear();
-                p.extend(self.buf[o..o + ns * 8].chunks_exact(8).map(|b| {
+                p.extend(buf[o..o + ns * 8].chunks_exact(8).map(|b| {
                     let q = i32::from_le_bytes(b[..4].try_into().unwrap());
                     let i = i32::from_le_bytes(b[4..].try_into().unwrap());
                     Complex32::new(i as f32, q as f32)
                 }));
             }
+            self.start += HEADER + spp * 8 * k;
             self.frames += 1;
             return Ok(Some((h, spp)));
         }
