@@ -7,7 +7,9 @@ use std::{env,path::Path};
 fn clock(t:f64)->String {DateTime::<Utc>::from_timestamp(t as i64,0).unwrap().format("%H:%M:%S").to_string()}
 fn main()->Result<()> {
     let args:Vec<_>=env::args().collect();
-    ensure!(args.len()==3,"composite INPUT.h5 OUTPUT.mp4");
+    ensure!(args.len()==3||args.len()==4,"composite INPUT.h5 OUTPUT.mp4 [FRAMES_PER_SECOND]");
+    let input_fps:f64=args.get(3).map(|v|v.parse()).transpose()?.unwrap_or(8.);
+    ensure!(input_fps>0.,"frames per second must be positive");
     let h=File::open(&args[1])?;
     let z=h.dataset("altitude_km")?.read_raw::<f64>()?;
     let freq=h.dataset("frequency_hz")?.read_raw::<f64>()?;
@@ -28,7 +30,7 @@ fn main()->Result<()> {
     let df=(freq[1]-freq[0])/1000.;
     let ze:Vec<_>=(0..=nz).map(|i|if i==0{z[0]-(z[1]-z[0])/2.}else if i==nz{z[nz-1]+(z[nz-1]-z[nz-2])/2.}else{(z[i-1]+z[i])/2.}).collect();
     let fe:Vec<_>=(0..=nf).map(|i|freq[0]/1000.-df/2.+i as f64*df).collect();
-    let mut writer=AnimationWriter::new(Path::new(&args[2]),AnimationOptions{input_fps:8.,output_fps:24.,..Default::default()})?;
+    let mut writer=AnimationWriter::new(Path::new(&args[2]),AnimationOptions{input_fps,output_fps:24.,..Default::default()})?;
     for frame in 0..starts.len() {
         let mut fig=Figure::new(IntendedUse::Custom{width_mm:304.8,font_pt:10.});
         fig.height_mm=171.45;fig.raster_dpi=160.;fig.tight_export=false;

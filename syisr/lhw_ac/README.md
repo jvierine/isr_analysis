@@ -95,3 +95,18 @@ lags. No temperature-continuity penalty is used. Source support beyond the
 profile grid must be quantified and the grid extended where necessary; it is
 not replaced by fixed endpoint temperatures. Conditioning, unsupported rows,
 active bounds and uncertainty must accompany a claimed plasma profile.
+
+## Short recordings (experiment 2.0, 30 November 2026 onward)
+
+`short_run.slurm` handles a recording too short for 5-minute blocks. Set the
+decoder block with `SYISR_LHW_BLOCK_S` (default 300 s; shorter blocks start at
+the first whole block after the first complete cycle). `export_movie.py`
+then steps windows by one block, and the integration must be a whole number
+of blocks. The script also writes one whole-recording integration. Experiment
+2.0 headers record the memo 73 directions, so beams are cut with
+`--pointing-model header`. The IGRF epoch is noon UTC on the recording day.
+
+```bash
+sbatch --nodelist=node01 syisr/lhw_ac/short_run.slurm ROOT RAW_DIR PREFIX \
+  SATELLITE_CALIBRATION.h5 60 5 2
+```

@@ -22,12 +22,13 @@ geo=importlib.util.module_from_spec(spec);spec.loader.exec_module(geo)
 site=geo.ecef(18.34,109.62,0);basis=geo.basis(18.34,109.62)
 digest=hashlib.sha256(source.read_bytes()).hexdigest()
 with h5py.File(source) as h:
+    d0=datetime.utcfromtimestamp(float(h['window_start_utc_s'][0]));epoch=datetime(d0.year,d0.month,d0.day,12)  # IGRF at noon UTC of the recording day
     native=h['slant_range_km'][:]-delay*.149896229;freq=h['frequency_hz'][:];geometry=h['beam_geometry'][:]
     for b,row in enumerate(geometry):
         target=int(row[0]);physical_az,physical_el=physical_pointing(row[1],row[2],q);aa,ee=np.deg2rad([physical_az,physical_el])
         u=np.array([np.sin(aa)*np.cos(ee),np.cos(aa)*np.cos(ee),np.sin(ee)])@basis
-        perp_range=brentq(lambda r:np.dot(u,geo.field(site+r*u,datetime(2026,11,19,12))),50.,800.);perp=geo.geod(site+perp_range*u)[2]
-        field=geo.field(site+perp_range*u,datetime(2026,11,19,12))
+        perp_range=brentq(lambda r:np.dot(u,geo.field(site+r*u,epoch)),50.,800.);perp=geo.geod(site+perp_range*u)[2]
+        field=geo.field(site+perp_range*u,epoch)
         assert abs(np.dot(u,field)/np.linalg.norm(field))<1e-8
         feature=float(target+50) if q.feature_cuts else perp
         feature_range=brentq(lambda r:geo.geod(site+r*u)[2]-feature,0,900)
@@ -47,13 +48,14 @@ with h5py.File(source) as h:
         low=np.nanmin(values,axis=(1,2));high=np.nanmax(values,axis=(1,2));span=np.maximum(high-low,1e-20)
         positive=values[np.isfinite(values)&(values>0)]
         coords=np.array([geo.geod(site+r*u) for r in ranges])
-        enu=np.asarray(geo.ppigrf.igrf(coords[:,1],coords[:,0],coords[:,2],datetime(2026,11,19,12))).reshape(3,-1).T
+        enu=np.asarray(geo.ppigrf.igrf(coords[:,1],coords[:,0],coords[:,2],epoch)).reshape(3,-1).T
         fields=np.einsum('ni,nij->nj',enu,np.array([geo.basis(lat,lon) for lat,lon in coords[:,:2]]))
         aspect=np.rad2deg(np.arcsin((fields@u)/np.linalg.norm(fields,axis=1)))
         with h5py.File(destination/f'beam-{target}km.h5','w') as out:
             for key,val in h.attrs.items():out.attrs[key]=val
             out.attrs.update(schema='syisr-lhw-individual-beam-v1',program='syisr-lhw-beam-view',version='0.2.0',git_commit=os.environ['SOURCE_GIT_COMMIT'],source_product=str(source),source_sha256=digest,beam_nominal_target_altitude_km=target,recorded_azimuth_deg=row[1],recorded_elevation_deg=row[2],method='One recorded beam only; WGS84 altitude conversion; ACF interpolation before gate-dependent triangular FFT; predicted perpendicular cut from k dot IGRF B=0, never fitted to a spectral feature')
             out.attrs['satellite_delay_calibration_us']=delay
+            out.attrs['IGRF_epoch_UTC']=epoch.isoformat()+'Z'
             out.attrs.update(metadata(q))
             out.attrs['physical_azimuth_deg']=physical_az
             out.attrs['physical_elevation_deg']=physical_el
