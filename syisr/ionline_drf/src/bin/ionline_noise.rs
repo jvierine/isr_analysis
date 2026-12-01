@@ -382,7 +382,9 @@ fn color(i: usize) -> [f64; 3] {
     [h(0), h(1), h(2)]
 }
 
-fn fit(noise: &str, sky: &str, out: &str, fig: &str, per_day: bool) -> Result<()> {
+/// `all_gain`: the figure, system temperature and model use the all-data fit
+/// instead of the night fit (for days whose night sky range is too narrow).
+fn fit(noise: &str, sky: &str, out: &str, fig: &str, per_day: bool, all_gain: bool) -> Result<()> {
     let nf = hdf5::File::open(noise)?;
     let sf = hdf5::File::open(sky)?;
     let t = read_f64(&nf, "utc_unix_s")?;
@@ -427,7 +429,7 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str, per_day: bool) -> Result<()
         .map(|d| {
             dn.as_ref()
                 .and_then(|f| f.gains.get(d).copied())
-                .unwrap_or(fn_.g)
+                .unwrap_or(if all_gain { fa.g } else { fn_.g })
         })
         .collect();
     let (trx_p, g_p) = match &dn {
@@ -435,6 +437,7 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str, per_day: bool) -> Result<()
             f.trx,
             median(&mut f.gains.values().cloned().collect::<Vec<_>>()),
         ),
+        None if all_gain => (fa.trx, fa.g),
         None => (fn_.trx, fn_.g),
     };
     // Plotted power: per-day gain variations scaled out to the median gain.
@@ -478,7 +481,18 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str, per_day: bool) -> Result<()
     write(&f, "sample_gain_adu2_per_k", &gi)?;
     attr(&f, "night_sky_temperature_min_k", sky_range.0)?;
     attr(&f, "night_sky_temperature_max_k", sky_range.1)?;
-    text(&f, "model", "P = g (T_rx + T_sky); Huber IRLS; T_rx = intercept / g. Primary: night minutes (Sun < -18 deg). T_rx is referred to the antenna terminals assuming unit sky coupling: it absorbs sidelobe/ground pickup, losses and any far-range ISR echo. system_temperature_k = P / g_night; receiver_temperature_per_minute_k = P / g_night - T_sky. Uncertainties: 500 moving-block (30 consecutive samples) bootstrap replicates; gain drift is not modelled in these fits. Groups *_per_day_gain (when present): P = g_d (T_rx + T_sky) with one gain per UTC day and a common T_rx (alternating Huber fits), uncertainty from 500 replicates resampling whole days; system_temperature_k, model_noise_power_adu2 and receiver_temperature_per_minute_k then use the per-day night gains (sample_gain_adu2_per_k).")?;
+    text(&f, "model", "P = g (T_rx + T_sky); Huber IRLS; T_rx = intercept / g. Primary: night minutes (Sun < -18 deg). T_rx is referred to the antenna terminals assuming unit sky coupling: it absorbs sidelobe/ground pickup, losses and any far-range ISR echo. system_temperature_k = P / g_night; receiver_temperature_per_minute_k = P / g_night - T_sky. Uncertainties: 500 moving-block (30 consecutive samples) bootstrap replicates; gain drift is not modelled in these fits. Groups *_per_day_gain (when present): P = g_d (T_rx + T_sky) with one gain per UTC day and a common T_rx (profile Huber fit), uncertainty from 500 replicates resampling whole days; system_temperature_k, model_noise_power_adu2 and receiver_temperature_per_minute_k then use the per-day night gains (sample_gain_adu2_per_k).")?;
+    text(
+        &f,
+        "displayed_gain",
+        if all_gain && !per_day {
+            "system_temperature_k, model_noise_power_adu2, receiver_temperature_per_minute_k and the figure use the all-data fit gain and T_rx (g_all), not g_night"
+        } else if per_day {
+            "per-day night gains"
+        } else {
+            "night fit gain and T_rx (g_night)"
+        },
+    )?;
     text(&f, "noise_source", noise)?;
     text(&f, "sky_source", sky)?;
     println!(
@@ -1012,8 +1026,14 @@ fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("series") if a.len() == 4 => series(&PathBuf::from(&a[2]), &a[3]),
-        Some("fit") if a.len() == 6 || (a.len() == 7 && a[6] == "--per-day-gain") => {
-            fit(&a[2], &a[3], &a[4], &a[5], a.len() == 7)
+        Some("fit")
+            if a.len() >= 6
+                && a[6..]
+                    .iter()
+                    .all(|x| x == "--per-day-gain" || x == "--all-gain") =>
+        {
+            let has = |f: &str| a[6..].iter().any(|x| x == f);
+            fit(&a[2], &a[3], &a[4], &a[5], has("--per-day-gain"), has("--all-gain"))
         }
         Some("raw") if a.len() >= 5 => {
             let mut opt = RawOptions {
@@ -1034,7 +1054,7 @@ fn main() -> Result<()> {
             raw_series(&a[2], a[3].parse()?, &files, &opt)
         }
         _ => anyhow::bail!(
-            "ionline_noise series OUT_ROOT NOISE.h5 | fit NOISE.h5 SKY.h5 OUT.h5 FIGURE_PREFIX [--per-day-gain] | raw NOISE.h5 TAIL_SAMPLES [--elevation-raw CODE] [--dwell] RAW_FILE..."
+            "ionline_noise series OUT_ROOT NOISE.h5 | fit NOISE.h5 SKY.h5 OUT.h5 FIGURE_PREFIX [--per-day-gain] [--all-gain] | raw NOISE.h5 TAIL_SAMPLES [--elevation-raw CODE] [--dwell] RAW_FILE..."
         ),
     }
 }

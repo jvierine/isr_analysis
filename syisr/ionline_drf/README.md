@@ -62,7 +62,9 @@ which also rejects narrowband spurs. For beam-swinging experiments pass
 and `--dwell` (one value per contiguous beam dwell instead of per UTC minute);
 files without a readable frame pair are listed in `excluded_files`. For
 month-long series, `ionline_noise fit ... --per-day-gain` adds fits with one
-gain per UTC day and a common T_rx, with a whole-day bootstrap.
+gain per UTC day and a common T_rx, with a whole-day bootstrap; `--all-gain`
+draws T_sys and the figure with the all-data fit when the night sky range is
+too narrow to constrain the night fit.
 
 The fit is P = g (T_rx + T_sky) on night minutes (Sun below -18 deg). T_rx is
 referred to the antenna with unit sky coupling, so sidelobe and ground pickup,
