@@ -3,10 +3,12 @@
 //! Usage: storm_hplus SNAPSHOT_DIR OUTPUT_DIR [AZ_CENTIDEG EL_CENTIDEG]
 //! Reads completed 30-minute window fits (compact snapshots), selects one look
 //! (default zenith) and renders: (a) H+ fraction with the f_H = 0.5 transition
-//! height, (b) derived H+ density f_H * Ne, (c) f_H at fixed altitudes.
+//! height, (b) ion temperature, (c) f_H at fixed altitudes.
 //! Values at heights with fewer than two supporting beams (the shared-H support
 //! test used by lp480_maps) are drawn at half opacity in maps and omitted from
 //! the line panel. Below 500 km f_H is prescribed zero, not measured.
+//! Ti is faded where lp480_maps fades it: unaccepted window, residual RMS
+//! above 3 sigma, or no stored temperature data support at that gate.
 //! The extracted time-altitude arrays are also written as HDF5.
 use anyhow::{Result, ensure};
 use chrono::{DateTime, Utc};
@@ -112,7 +114,8 @@ fn main() -> Result<()> {
     let nz = ((top - Z0) / DZ).round() as usize + 1;
 
     let mut fh = vec![f64::NAN; nt * nz];
-    let mut nh = vec![f64::NAN; nt * nz];
+    let mut ti = vec![f64::NAN; nt * nz];
+    let mut ti_weak = vec![false; nt * nz];
     let mut weak = vec![false; nt * nz];
     let mut transition = vec![f64::NAN; nt];
     for w in &windows {
@@ -125,7 +128,10 @@ fn main() -> Result<()> {
             }
             let i = zi * nt + t;
             fh[i] = b.h_fraction[k];
-            nh[i] = b.h_fraction[k] * b.ne_m3[k];
+            ti[i] = b.ti_k[k];
+            ti_weak[i] = !matches!(w.status.as_str(), "converged" | "data_stable_gradient_pending")
+                || !(b.residual_rms_sigma <= 3.)
+                || !b.temperature_data_supported.get(k).copied().unwrap_or(false);
             weak[i] = alt > 500. && !h_supported(w, alt);
         }
         // Lowest altitude above the prescribed-zero region where f_H reaches 0.5.
@@ -198,23 +204,15 @@ fn main() -> Result<()> {
     f.colorbars.push(Colorbar::new(Rect::new(175., 16., 3., 42.), s_fh, r"H$^+$ fraction", vec![0., 0.5, 1.]));
     f.labels.push(Label::new("(a)", 14., 14.));
 
-    // (b) Derived H+ density.
-    let s_nh = f.scale(Scale::new([1e9, 1e12], Normalization::Log, ColorMap::storm())?);
-    let nh_plot: Vec<f64> = nh
-        .iter()
-        .enumerate()
-        .map(|(i, v)| if Z0 + (i / nt) as f64 * DZ > 500. { *v } else { f64::NAN })
-        .collect();
+    // (b) Ion temperature.
+    let s_ti = f.scale(Scale::new([150., 3000.], Normalization::Linear, ColorMap::storm())?);
     let mut ax = mk_axes(zlim, "Altitude (km)", false);
     ax.yticks = yticks.clone();
     let mut p = Panel::new(Rect::new(20., 66., 150., 42.), ax);
-    p.push(Layer::Image(image_layer(&nh_plot, &weak, nt, nz, zlim, &f.scales[s_nh])));
+    p.push(Layer::Image(image_layer(&ti, &ti_weak, nt, nz, zlim, &f.scales[s_ti])));
     p.push(Layer::Line(ssc_line(zlim)));
     f.panels.push(p);
-    f.colorbars.push(Colorbar::new(Rect::new(175., 66., 3., 42.), s_nh, r"$n_{\mathrm{H}^+}$ (m$^{-3}$)", vec![]));
-    for e in 9..=12 {
-        f.labels.push(Label::new(format!("$10^{{{e}}}$"), 184., 66. + 42. * (1. - (e - 9) as f64 / 3.)));
-    }
+    f.colorbars.push(Colorbar::new(Rect::new(175., 66., 3., 42.), s_ti, r"$T_i$ (K)", vec![150., 1000., 2000., 3000.]));
     f.labels.push(Label::new("(b)", 14., 64.));
 
     // (c) f_H at fixed altitudes.
@@ -245,7 +243,7 @@ fn main() -> Result<()> {
     for (k, text) in [
         format!("{strict} converged 30-min windows; white: $f_{{\\mathrm{{H}}}}=0.5$ height; dashed: SSC"),
         "$f_{\\mathrm{H}}=0$ prescribed below 500 km; shared H$^+$ profile, He$^+=0$".to_string(),
-        "Faded, or gaps in (c) and line: $<2$ beams with $\\geq5\\sigma$ detection (not error bars)".to_string(),
+        "Faded: H$^+$ $<2$ beams at $\\geq5\\sigma$, $T_i$ unsupported; not error bars".to_string(),
     ]
     .into_iter()
     .enumerate()
@@ -268,7 +266,9 @@ fn main() -> Result<()> {
         Ok(())
     };
     field("h_fraction", &fh)?;
-    field("h_density_m3", &nh)?;
+    field("ti_k", &ti)?;
+    h.new_dataset::<u8>().shape((nz, nt)).create("ti_weak_support")?
+        .write_raw(&ti_weak.iter().map(|w| *w as u8).collect::<Vec<_>>())?;
     h.new_dataset::<u8>().shape((nz, nt)).create("weak_support")?
         .write_raw(&weak.iter().map(|w| *w as u8).collect::<Vec<_>>())?;
     h.new_dataset_builder().with_data(&transition).create("transition_altitude_km")?;
