@@ -98,10 +98,18 @@ fn main() -> Result<()> {
             fields[3][g * nx + c] = vi[k];
         }
     }
-    let date = chrono::DateTime::from_timestamp(t0 as i64, 0)
-        .unwrap()
-        .format("%Y-%m-%d")
-        .to_string();
+    let day = |h: f64| {
+        chrono::DateTime::from_timestamp((t0 + h * 3600.) as i64, 0)
+            .unwrap()
+            .format("%-d %b %Y")
+            .to_string()
+    };
+    let (d0, d1) = (day(x[0]), day(x[x.len() - 1]));
+    let span = if d0 == d1 {
+        d0
+    } else {
+        format!("{d0} to {d1}")
+    };
     let mut f = Figure::new(IntendedUse::ArticleWide);
     f.height_mm = 4. * 34. + 22.;
     let ticks = [
@@ -146,13 +154,40 @@ fn main() -> Result<()> {
                 [x[0], x[nx]],
                 [100., top],
                 if k == 3 {
-                    format!(r"$\text{{UTC hours from {date}}}$")
+                    format!(r"$\text{{UTC, {}}}$", span)
                 } else {
                     String::new()
                 },
                 r"$h\;[\mathrm{km}]$",
             ),
         );
+        // Clock-time ticks every 3 h; midnight ticks carry the date.
+        if let Some(ax) = panel.axes.as_mut() {
+            let first = (x[0] / 3.).ceil() as i64 * 3;
+            let ticks: Vec<f64> = (0..)
+                .map(|i| (first + 3 * i) as f64)
+                .take_while(|h| *h <= x[nx])
+                .collect();
+            let labels = ticks
+                .iter()
+                .map(|h| {
+                    let t = chrono::DateTime::from_timestamp((t0 + h * 3600.) as i64, 0).unwrap();
+                    if t.format("%H").to_string() == "00" {
+                        format!(r"$\text{{{}}}$", t.format("%d %b"))
+                    } else {
+                        format!(r"$\text{{{}}}$", t.format("%H:%M"))
+                    }
+                })
+                .collect();
+            ax.xticks = ticks;
+            ax.xminor_ticks = vec![];
+            // Only the bottom panel carries tick labels; upper panels share them.
+            ax.xticklabels = Some(if k == 3 {
+                labels
+            } else {
+                vec![String::new(); ax.xticks.len()]
+            });
+        }
         let clipped: Vec<f64> = fields[k]
             .iter()
             .map(|v| {
@@ -174,7 +209,7 @@ fn main() -> Result<()> {
             Rect::new(154., 6. + k as f64 * 34., 2.5, 28.),
             scale,
             label,
-            vec![],
+            ticks[k].clone(),
         );
         bar.horizontal = false;
         f.colorbars.push(bar);
