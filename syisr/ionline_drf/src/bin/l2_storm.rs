@@ -262,23 +262,19 @@ fn main() -> Result<()> {
         );
         ax.xticks = ticks.clone();
         ax.xminor_ticks = vec![];
-        ax.xticklabels = Some(if last {
-            labels.clone()
-        } else {
-            vec![String::new(); ticks.len()]
-        });
+        ax.xticklabels = Some(labels.clone());
         ax
     };
     let zlabel = r"$h\;[\mathrm{km}]$";
     let mut f = Figure::new(IntendedUse::ArticleWide);
-    f.height_mm = 210.;
+    f.height_mm = 222.;
     let maps: [(&str, [f64; 2], Normalization, ColorMap, Vec<f64>); 5] = [
         (
-            r"$N_e\;[\mathrm{m^{-3}}]$",
-            [1e10, 3e12],
-            Normalization::Log,
+            r"$\log_{10} N_e\;[\mathrm{m^{-3}}]$",
+            [10., 12.5],
+            Normalization::Linear,
             ColorMap::storm(),
-            vec![1e10, 1e11, 1e12],
+            vec![10., 11., 12.],
         ),
         (
             r"$N_e/N_e^\mathrm{quiet}\;[\mathrm{dB}]$",
@@ -309,11 +305,14 @@ fn main() -> Result<()> {
             vec![-100., 0., 100.],
         ),
     ];
-    let (top, hgt, gapy) = (6., 32., 8.);
+    let (top, hgt, gapy) = (6., 30., 11.);
     for (k, (label, lim, norm, cmap, cticks)) in maps.into_iter().enumerate() {
         let scale = f.scale(Scale::new(lim, norm, cmap)?);
         let y = top + k as f64 * (hgt + gapy);
         let mut cells = grid[k].clone();
+        if k == 0 {
+            cells.iter_mut().for_each(|v| *v = v.log10());
+        }
         for v in cells.iter_mut() {
             if v.is_finite() {
                 *v = v.clamp(lim[0], lim[1]);
@@ -354,8 +353,8 @@ fn main() -> Result<()> {
     let mut g = Figure::new(IntendedUse::ArticleWide);
     g.height_mm = 100.;
     let series: [(&[f64], &[f64], &str, [f64; 2], f64); 2] = [
-        (&pn, &rn, r"$N_mF_2\;[10^{12}\,\mathrm{m^{-3}}]$", [0., 3.], 1e-12),
-        (&ph, &rh, r"$h_mF_2\;[\mathrm{km}]$", [150., 600.], 1.),
+        (&pn, &rn, r"$N_mF_2\;[10^{12}\,\mathrm{m^{-3}}]$", [0., 4.5], 1e-12),
+        (&ph, &rh, r"$h_mF_2\;[\mathrm{km}]$", [150., 800.], 1.),
     ];
     for (k, (v, r, ylabel, lim, s)) in series.into_iter().enumerate() {
         let y = 6. + k as f64 * 46.;
