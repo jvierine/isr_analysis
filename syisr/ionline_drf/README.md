@@ -36,3 +36,28 @@ restartable: a unit is complete once `units/unit-<n>.h5` exists.
 cargo test --release --lib
 sbatch --nodelist=NODE run.slurm RAW_DIR OUT_ROOT 436000000 PREFIX [PREFIX...]
 ```
+
+Pulse times come from each file's frame cadence, anchored at the median of
+header - j * IPP over sampled frames. Header clocks within 4 ticks (100 us) are
+accepted with the deviation recorded (a periodic +1 tick latch jitter occurs);
+files whose sampled headers disagree more are excluded whole, never repaired.
+2026-11-21 frames store one complex pair fewer than declared; 2026-11-25 four more.
+
+Validation and noise temperature:
+
+```sh
+ionline_spectrum OUT_ROOT START_UNIX SECONDS spectrum.h5 spectrum      # PSDs vs aliased FIR
+ionline_noise series OUT_ROOT noise_power.h5                           # per-minute far-range power
+conda run -n base python scripts/gdsm_sky.py noise_power.h5 sky.h5      # PyGDSM GSM2016, 430 MHz
+ionline_noise fit noise_power.h5 sky.h5 noise_temperature.h5 noise_temperature
+```
+
+The fit is P = g (T_rx + T_sky) on night minutes (Sun below -18 deg). T_rx is
+referred to the antenna with unit sky coupling, so sidelobe and ground pickup,
+losses and any far-range echo are inside T_rx; the beam is the published 2022
+Gaussian approximation, not a measured pattern.
+
+The AC decoder (`syisr_ac decode-drf`, `src/drf_input.rs`) reads this channel:
+two samples per 10 us baud, 1.499 km native cells. Gated and full-profile fits
+still assume 10 us lag spacing and the 100 kHz receiver response, so they are
+not yet valid for this channel.

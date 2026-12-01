@@ -1265,6 +1265,7 @@ dependencies = [
  "rdigital_rf",
  "rustfft",
  "rustplotlib",
+ "serde_json",
  "tempfile",
 ]
 
