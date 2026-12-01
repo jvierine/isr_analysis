@@ -16,8 +16,9 @@ export PATH=$SLURM_BIN:$HOME/.cargo/bin:$PATH
 export LC_ALL=C LANG=C RAYON_NUM_THREADS=16
 export HDF5_DIR=$CONDA_ROOT
 export RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$HDF5_DIR/lib"
-src=$(cd "$(dirname "$0")" && pwd)
+src=${SLURM_SUBMIT_DIR:?submit from the crate directory}
 mkdir -p "$out/logs" "$out/bin"
+rm -f "$out/FAILED"
 trap 'date -u >"$out/FAILED"' ERR
 cd "$src"
 CARGO_BUILD_JOBS=16 cargo build --release --locked --bin ionline_drf >"$out/logs/build.log" 2>&1
