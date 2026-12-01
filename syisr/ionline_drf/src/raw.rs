@@ -112,9 +112,17 @@ impl Header {
 pub struct FileLayout {
     pub first: Header,
     pub stride: u64,
-    pub extra_complex_samples: u64,
+    /// Stored minus declared complex pairs per frame (may be negative).
+    pub extra_complex_samples: i64,
     pub frames: u64,
     pub last_ticks: i64,
+}
+
+impl FileLayout {
+    /// Complex pairs present and used: declared, or fewer when the stride is short.
+    pub fn payload_samples(&self) -> usize {
+        (self.first.samples as i64 + self.extra_complex_samples.min(0)) as usize
+    }
 }
 
 pub fn read_header_at(f: &mut File, offset: u64) -> Result<(Header, [u8; HEADER_BYTES])> {
@@ -124,8 +132,9 @@ pub fn read_header_at(f: &mut File, offset: u64) -> Result<(Header, [u8; HEADER_
     Ok((Header::parse(&b)?, b))
 }
 
-/// Stride = header + (declared + extra) complex pairs, with extra in 0..=8 chosen
+/// Stride = header + (declared + extra) complex pairs, with extra in -8..=8 chosen
 /// uniquely by the following header's cadence. Endpoint cadence must agree.
+/// (2026-11-25 frames store 4 pairs more than declared; 2026-11-21 one fewer.)
 pub fn layout(path: &Path) -> Result<FileLayout> {
     let mut f = File::open(path)?;
     let size = f.metadata()?.len();
@@ -135,8 +144,8 @@ pub fn layout(path: &Path) -> Result<FileLayout> {
         "IPP is not a whole number of 25 us ticks"
     );
     let mut matches = Vec::new();
-    for extra in 0..=8u64 {
-        let stride = HEADER_BYTES as u64 + 8 * (first.samples as u64 + extra);
+    for extra in -8..=8i64 {
+        let stride = HEADER_BYTES as u64 + 8 * (first.samples as i64 + extra) as u64;
         if stride + HEADER_BYTES as u64 > size {
             continue;
         }
@@ -151,7 +160,7 @@ pub fn layout(path: &Path) -> Result<FileLayout> {
         "unsupported stride candidates {matches:?}"
     );
     let extra = matches[0];
-    let stride = HEADER_BYTES as u64 + 8 * (first.samples as u64 + extra);
+    let stride = HEADER_BYTES as u64 + 8 * (first.samples as i64 + extra) as u64;
     let frames = size / stride;
     let (last, _) = read_header_at(&mut f, (frames - 1) * stride)?;
     ensure!(
