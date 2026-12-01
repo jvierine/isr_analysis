@@ -160,7 +160,7 @@ fn main() -> Result<()> {
         }
     }
     let mut f = Figure::new(IntendedUse::ArticleWide);
-    f.height_mm = 120.;
+    f.height_mm = 128.;
     let scale = f.scale(Scale::new(
         [-3., 6.],
         Normalization::Linear,
