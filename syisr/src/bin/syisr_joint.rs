@@ -9,7 +9,7 @@ fn main() -> Result<()> {
     let a: Vec<_> = std::env::args().collect();
     ensure!(
         a.len() == 5,
-        "syisr_joint INPUT_ROOT JOB_ID-or-all BOOTSTRAPS OUT_ROOT"
+        "syisr_joint INPUT_ROOT JOB_ID|SUBSTRING|all BOOTSTRAPS OUT_ROOT"
     );
     let input = Path::new(&a[1]);
     let out = Path::new(&a[4]);
@@ -75,7 +75,8 @@ fn main() -> Result<()> {
         .build_global()?;
     fs::create_dir_all(out.join("joint-failures"))?;
     for (i, j) in c.jobs.iter().enumerate() {
-        if a[2] != "all" && a[2] != j.id {
+        // "all", an exact job id, or a substring of job ids (e.g. "el16384").
+        if a[2] != "all" && !j.id.contains(a[2].as_str()) {
             continue;
         }
         if i % size != rank {

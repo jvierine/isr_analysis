@@ -1,5 +1,6 @@
 #!/bin/bash
-# Usage: sbatch ac_joint_slurm.sh INPUT_ROOT OUT_ROOT BOOTSTRAPS [JOB_ID]
+# Usage: sbatch ac_joint_slurm.sh INPUT_ROOT OUT_ROOT BOOTSTRAPS [JOB_FILTER]
+# JOB_FILTER: "all" (default) or a substring of job ids, e.g. el16384 (vertical).
 # Joint full-profile inversion (syisr_joint) of every job in INPUT_ROOT, which
 # must hold campaign.h5, decoded/, gated fits/ and m32-reference.bc. Ranks are
 # Slurm tasks (two Rayon threads each); finished jobs are skipped on restart.
@@ -34,4 +35,4 @@ ln -sfn "$input/campaign.h5" "$out/campaign.h5"
 ln -sfn joint-fits "$out/fits"
 "${SRUN:-srun}" bash -c 'export OMPI_COMM_WORLD_RANK=$SLURM_PROCID OMPI_COMM_WORLD_SIZE=$SLURM_NTASKS; exec "$0" "$@"' \
   "$out/bin/syisr_joint" "$input" "$job" "$boot" "$out" >"$out/logs/joint.log" 2>&1
-[ "$job" = all ] && touch "$out/COMPLETE"
+if [ "$job" = all ]; then touch "$out/COMPLETE"; fi
