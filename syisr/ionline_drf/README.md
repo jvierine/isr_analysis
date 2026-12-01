@@ -52,6 +52,13 @@ conda run -n base python scripts/gdsm_sky.py noise_power.h5 sky.h5      # PyGDSM
 ionline_noise fit noise_power.h5 sky.h5 noise_temperature.h5 noise_temperature
 ```
 
+For a standard narrowband raw recording (e.g. the 100 kHz receiver),
+`sbatch noise_raw.slurm OUT_DIR TAG TAIL_SAMPLES RAW_FILE...` runs
+`ionline_noise raw`, which replaces `series`. Those raw samples carry a receiver
+DC offset comparable to the noise, so it is removed per pulse; the primary
+estimate is the median over non-DC bins of the per-bin median periodogram,
+which also rejects narrowband spurs.
+
 The fit is P = g (T_rx + T_sky) on night minutes (Sun below -18 deg). T_rx is
 referred to the antenna with unit sky coupling, so sidelobe and ground pickup,
 losses and any far-range echo are inside T_rx; the beam is the published 2022
