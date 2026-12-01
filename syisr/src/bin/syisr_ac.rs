@@ -96,7 +96,7 @@ fn reference(
 }
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    ensure!(a.len()>=3,"syisr_ac index RAW PHASE L2 OUT | decode ROOT [THREADS] | fit ROOT [BOOTSTRAPS] | rejob INPUT_ROOT OUT_ROOT | status ROOT");
+    ensure!(a.len()>=3,"syisr_ac index RAW PHASE L2 OUT | decode ROOT [THREADS] | fit ROOT [BOOTSTRAPS] | rejob INPUT_ROOT OUT_ROOT [JOB_ID_SUBSTRING] | status ROOT");
     match a[1].as_str() {
         "index" => {
             ensure!(a.len() == 6, "index rawdir phase l2-or-none campaignroot");
@@ -388,7 +388,7 @@ fn main() -> Result<()> {
             // One job per beam visit (consecutive dwells of one beam, gaps
             // < 1 s, e.g. split at a 30 min boundary): the L2 cadence. The
             // decoded products are shared through a symlinked decoded/.
-            ensure!(a.len() == 4, "rejob INPUT_ROOT OUT_ROOT");
+            ensure!(a.len() == 4 || a.len() == 5, "rejob INPUT_ROOT OUT_ROOT [JOB_ID_SUBSTRING]");
             let input = fs::canonicalize(&a[2])?;
             let out = Path::new(&a[3]);
             fs::create_dir_all(out)?;
@@ -421,6 +421,10 @@ fn main() -> Result<()> {
                 last = Some(d.id);
             }
             jobs.retain(|j| !j.dwells.is_empty());
+            // Optional beam selection, e.g. "el16384" keeps vertical visits.
+            if let Some(f) = a.get(4) {
+                jobs.retain(|j| j.id.contains(f.as_str()));
+            }
             println!("{} visit jobs (from {} 30 min jobs)", jobs.len(), c.jobs.len());
             c.jobs = jobs;
             c.schema = format!("{}; jobs per beam visit", c.schema);
