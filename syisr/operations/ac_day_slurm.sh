@@ -38,6 +38,9 @@ fi
 if [ ! -f "$root/DECODE_COMPLETE" ]; then
   "${SRUN:-srun}" -n1 -c"$SLURM_NTASKS" --cpu-bind=none "$root/bin/syisr_ac" decode "$root" "$SLURM_NTASKS" >"$root/logs/decode.log" 2>&1
 fi
-"${SRUN:-srun}" "$root/bin/syisr_ac" fit "$root" 48 >"$root/logs/fit.log" 2>&1
+# Ranks from the Slurm task variables, passed explicitly; logged for checking.
+"${SRUN:-srun}" bash -c 'echo "task $SLURM_PROCID/$SLURM_NTASKS PMI=${PMI_RANK:-}/${PMI_SIZE:-} OMPI=${OMPI_COMM_WORLD_RANK:-}"' >"$root/logs/ranks.txt" 2>&1
+"${SRUN:-srun}" bash -c 'export OMPI_COMM_WORLD_RANK=$SLURM_PROCID OMPI_COMM_WORLD_SIZE=$SLURM_NTASKS; exec "$0" "$@"' \
+  "$root/bin/syisr_ac" fit "$root" 48 >"$root/logs/fit.log" 2>&1
 "$root/bin/syisr-progress-plot" "$root" "$root/plots" >"$root/logs/plot.log" 2>&1
 touch "$root/COMPLETE"

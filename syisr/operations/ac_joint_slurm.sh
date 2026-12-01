@@ -31,5 +31,6 @@ if [ ! -x "$out/bin/syisr_joint" ]; then
 fi
 ln -sfn "$input/campaign.h5" "$out/campaign.h5"
 ln -sfn joint-fits "$out/fits"
-"${SRUN:-srun}" "$out/bin/syisr_joint" "$input" all "$boot" "$out" >"$out/logs/joint.log" 2>&1
+"${SRUN:-srun}" bash -c 'export OMPI_COMM_WORLD_RANK=$SLURM_PROCID OMPI_COMM_WORLD_SIZE=$SLURM_NTASKS; exec "$0" "$@"' \
+  "$out/bin/syisr_joint" "$input" all "$boot" "$out" >"$out/logs/joint.log" 2>&1
 touch "$out/COMPLETE"
