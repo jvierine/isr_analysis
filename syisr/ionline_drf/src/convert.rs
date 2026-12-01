@@ -132,10 +132,8 @@ pub fn write_catalogue(entries: &[CatalogueEntry], raw_dir: &Path, out: &Path) -
             ("first_utc_ticks", col(&|l| l.first.utc_ticks)),
             ("last_utc_ticks", col(&|l| l.last_ticks)),
             ("stride_bytes", col(&|l| l.stride as i64)),
-            (
-                "extra_complex_samples",
-                col(&|l| l.extra_complex_samples as i64),
-            ),
+            ("extra_complex_samples", col(&|l| l.extra_complex_samples)),
+            ("payload_samples_used", col(&|l| l.payload_samples() as i64)),
             ("frames", col(&|l| l.frames as i64)),
             ("declared_samples", col(&|l| l.first.samples as i64)),
             ("sample_rate_hz", col(&|l| l.first.sample_rate_hz as i64)),
@@ -155,13 +153,16 @@ pub fn write_catalogue(entries: &[CatalogueEntry], raw_dir: &Path, out: &Path) -
     Ok(())
 }
 
-pub fn read_catalogue(path: &Path, raw_dir: &Path) -> Result<Vec<(PathBuf, i64, i64, u64, u64)>> {
+pub type CatalogueFile = (PathBuf, i64, i64, u64, u64, usize);
+
+pub fn read_catalogue(path: &Path, raw_dir: &Path) -> Result<Vec<CatalogueFile>> {
     let f = hdf5::File::open(path)?;
     let names = f.dataset("file_name")?.read_raw::<VarLenUnicode>()?;
     let first = f.dataset("first_utc_ticks")?.read_raw::<i64>()?;
     let last = f.dataset("last_utc_ticks")?.read_raw::<i64>()?;
     let stride = f.dataset("stride_bytes")?.read_raw::<i64>()?;
     let frames = f.dataset("frames")?.read_raw::<i64>()?;
+    let used = f.dataset("payload_samples_used")?.read_raw::<i64>()?;
     Ok((0..names.len())
         .filter(|&i| first[i] >= 0)
         .map(|i| {
@@ -171,6 +172,7 @@ pub fn read_catalogue(path: &Path, raw_dir: &Path) -> Result<Vec<(PathBuf, i64, 
                 last[i],
                 stride[i] as u64,
                 frames[i] as u64,
+                used[i] as usize,
             )
         })
         .collect())
@@ -359,10 +361,9 @@ pub struct UnitStats {
     pub other_tuning: usize,
 }
 
-/// Convert one 60 s unit. `files`: (path, first, last ticks, stride, frames).
-#[allow(clippy::too_many_arguments)]
+/// Convert one 60 s unit. `files`: (path, first, last ticks, stride, frames, used pairs).
 pub fn process_unit(
-    files: &[(PathBuf, i64, i64, u64, u64)],
+    files: &[CatalogueFile],
     reference: &Header,
     cfg: &Config,
     dec: &Decimator,
@@ -395,7 +396,7 @@ pub fn process_unit(
     let mut payload = Vec::new();
     let mut iq: Vec<Complex32> = Vec::new();
     let mut work = Vec::new();
-    for (fi, (path, first, last, stride, frames)) in files.iter().enumerate() {
+    for (fi, (path, first, last, stride, frames, used)) in files.iter().enumerate() {
         // A pulse's samples end within one IPP of its header time.
         if *last < t0 - ipp || *first >= t1 {
             continue;
@@ -467,7 +468,7 @@ pub fn process_unit(
                     break;
                 }
             }
-            let n = h.samples;
+            let n = h.samples.min(*used);
             let g0 = (h.utc_ticks as u64) * 400 + h.gate_front_us as u64 * 16;
             let valid = dec.valid_outputs(g0, n);
             let pulse_k = (h.utc_ticks * 5) as u64;
@@ -630,7 +631,7 @@ mod tests {
 
     /// Two synthetic files of 16 MHz frames, alternating 436/444 MHz tuning,
     /// spanning a unit boundary, carrying a 430 MHz + 5 kHz tone.
-    fn recording(dir: &Path, n: u32) -> Vec<(i64, u8)> {
+    fn recording(dir: &Path, n: u32, stored: u32) -> Vec<(i64, u8)> {
         let mut frames = Vec::new();
         let mut file = 0;
         let mut out = File::create(dir.join(format!("SY_test.dat1-2-{file}"))).unwrap();
@@ -660,7 +661,7 @@ mod tests {
             frames.push((h.utc_ticks, rx));
             out.write_all(&hb).unwrap();
             let g0 = h.utc_ticks as u64 * 400 + 400 * 16;
-            for j in 0..n as u64 {
+            for j in 0..stored as u64 {
                 // Integer-referenced time keeps the f64 phase exact.
                 let m = (g0 + j) as i64 - 1_795_215_600 * 16_000_000;
                 let ph = 2. * PI * (-6e6 + 5e3) * m as f64 / 16e6;
@@ -677,13 +678,22 @@ mod tests {
 
     #[test]
     fn synthetic_recording_round_trips_through_digital_rf() {
+        round_trip(12_000, 12_000);
+    }
+
+    #[test]
+    fn short_stride_frames_use_only_stored_pairs() {
+        // 2026-11-21 frames store one pair fewer than the header declares.
+        round_trip(12_000, 11_999);
+    }
+
+    fn round_trip(n: u32, stored: u32) {
         let dir = tempfile::tempdir().unwrap();
         let raw_dir = dir.path().join("raw");
         let out = dir.path().join("out");
         fs::create_dir_all(&raw_dir).unwrap();
         fs::create_dir_all(&out).unwrap();
-        let n = 12_000u32;
-        let frames = recording(&raw_dir, n);
+        let frames = recording(&raw_dir, n, stored);
         let entries = catalogue(&raw_dir, &["SY_test.dat1-2".into()]).unwrap();
         assert!(
             entries.iter().all(|e| e.layout.is_some()),
@@ -711,7 +721,7 @@ mod tests {
         let expected: Vec<_> = frames
             .iter()
             .filter(|f| f.1 == 30)
-            .map(|f| dec.valid_outputs(f.0 as u64 * 400 + 6400, n as usize))
+            .map(|f| dec.valid_outputs(f.0 as u64 * 400 + 6400, stored as usize))
             .collect();
         let mut blocks: Vec<std::ops::Range<u64>> = Vec::new();
         for blk in &got.blocks {
