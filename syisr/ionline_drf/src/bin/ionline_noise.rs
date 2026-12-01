@@ -2,10 +2,15 @@
 //! ionline_noise fit NOISE.h5 SKY.h5 OUT.h5 FIGURE_PREFIX
 //! ionline_noise raw NOISE.h5 TAIL_SAMPLES RAW_FILE...
 //!
-//! `raw`: the same per-minute estimator applied directly to a narrowband SYISR
-//! raw recording (e.g. the standard 100 kHz receiver): per pulse,
-//! median(|x|^2)/ln 2 over the last TAIL_SAMPLES declared samples of the
-//! receive window, then the median over pulses in each UTC minute. Frames are
+//! `raw`: far-range noise of a narrowband SYISR raw recording (e.g. the
+//! standard 100 kHz receiver). The raw samples carry a receiver DC offset
+//! comparable to the noise power, so each pulse's last TAIL_SAMPLES declared
+//! samples have their complex mean removed first (scaled by N/(N-1)). Two
+//! per-minute estimates: time domain, the median over pulses of
+//! median(|x - mean|^2)/ln 2; spectral (primary), the per-bin median over pulses
+//! of the periodogram divided by ln 2, then the median over non-DC bins, which
+//! rejects narrowband spurs. The spectral estimate carries a constant factor from
+//! the receiver passband shape; it cancels in P = g (T_rx + T_sky). Frames are
 //! located by header sentinels, so truncated frames are skipped rather than
 //! misaligning the rest of the file. A per-minute mean power profile over the
 //! whole receive window is stored for checking where the echo ends.
@@ -396,8 +401,11 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str) -> Result<()> {
 }
 
 struct RawFile {
-    /// (UTC minute, pulse time [s], per-pulse tail estimate, tail mean power)
-    pulses: Vec<(i64, f64, f64, f64)>,
+    /// (UTC minute, pulse time [s], per-pulse DC-removed tail estimate,
+    /// raw tail mean power, tail DC power |mean|^2)
+    pulses: Vec<(i64, f64, f64, f64, f64)>,
+    /// Per-pulse DC-removed tail periodograms, TAIL bins each, pulse order.
+    spectra: Vec<f32>,
     /// UTC minute -> (sum of |x|^2 per sample, pulses)
     profiles: std::collections::BTreeMap<i64, (Vec<f64>, u64)>,
     first: raw::Header,
@@ -426,6 +434,7 @@ fn raw_file(path: &std::path::Path, tail: usize) -> Result<RawFile> {
     let npairs = (stride - raw::HEADER_BYTES) / 8;
     let mut out = RawFile {
         pulses: vec![],
+        spectra: vec![],
         profiles: Default::default(),
         first: first.clone(),
         stride,
@@ -435,6 +444,9 @@ fn raw_file(path: &std::path::Path, tail: usize) -> Result<RawFile> {
     let mut o = 0usize;
     let mut pw = vec![0f64; npairs];
     let mut tailp = vec![0f64; tail];
+    let fft = rustfft::FftPlanner::<f64>::new().plan_fft_forward(tail);
+    let mut xs = vec![num_complex::Complex64::new(0., 0.); tail];
+    let mut xt = vec![num_complex::Complex64::new(0., 0.); tail];
     while let Some(h) = valid_header(&b, o) {
         let next = o + stride;
         let complete = next == b.len() || (next < b.len() && valid_header(&b, next).is_some());
@@ -444,13 +456,25 @@ fn raw_file(path: &std::path::Path, tail: usize) -> Result<RawFile> {
                 let q = i32::from_le_bytes(pay[8 * k..8 * k + 4].try_into().unwrap()) as f64;
                 let i = i32::from_le_bytes(pay[8 * k + 4..8 * k + 8].try_into().unwrap()) as f64;
                 *p = i * i + q * q;
+                if k >= ns - tail && k < ns {
+                    xt[k + tail - ns] = num_complex::Complex64::new(i, q);
+                }
             }
-            tailp.copy_from_slice(&pw[ns - tail..ns]);
-            let mean = tailp.iter().sum::<f64>() / tail as f64;
+            let mean = pw[ns - tail..ns].iter().sum::<f64>() / tail as f64;
+            let dc = xt.iter().sum::<num_complex::Complex64>() / tail as f64;
+            let unbias = tail as f64 / (tail - 1) as f64;
+            for (k, x) in xt.iter().enumerate() {
+                xs[k] = x - dc;
+                tailp[k] = xs[k].norm_sqr() * unbias;
+            }
             let est = median(&mut tailp) / std::f64::consts::LN_2;
+            fft.process(&mut xs);
+            // Periodogram normalised so that white noise of variance s2 gives s2 per bin.
+            out.spectra
+                .extend(xs.iter().map(|c| (c.norm_sqr() / tail as f64) as f32));
             let ts = h.utc_ticks as f64 / raw::TICKS_PER_SECOND as f64;
             let minute = h.utc_ticks.div_euclid(60 * raw::TICKS_PER_SECOND);
-            out.pulses.push((minute, ts, est, mean));
+            out.pulses.push((minute, ts, est, mean, dc.norm_sqr()));
             let e = out
                 .profiles
                 .entry(minute)
@@ -490,11 +514,17 @@ fn raw_series(out: &str, tail: usize, files: &[String]) -> Result<()> {
         );
     }
     let npairs = (parts[0].stride - raw::HEADER_BYTES) / 8;
-    let mut by_min: std::collections::BTreeMap<i64, Vec<(f64, f64, f64)>> = Default::default();
+    let mut by_min: std::collections::BTreeMap<i64, Vec<(f64, f64, f64, f64)>> =
+        Default::default();
+    let mut spec_min: std::collections::BTreeMap<i64, Vec<f32>> = Default::default();
     let mut prof: std::collections::BTreeMap<i64, (Vec<f64>, u64)> = Default::default();
     for p in parts {
-        for (m, t, e, mean) in p.pulses {
-            by_min.entry(m).or_default().push((t, e, mean));
+        for (j, (m, t, e, mean, dc)) in p.pulses.into_iter().enumerate() {
+            by_min.entry(m).or_default().push((t, e, mean, dc));
+            spec_min
+                .entry(m)
+                .or_default()
+                .extend_from_slice(&p.spectra[j * tail..(j + 1) * tail]);
         }
         for (m, (s, n)) in p.profiles {
             let e = prof.entry(m).or_insert_with(|| (vec![0.; npairs], 0));
@@ -507,6 +537,7 @@ fn raw_series(out: &str, tail: usize, files: &[String]) -> Result<()> {
     let per_minute = 60. * 1e6 / first.ipp_us as f64;
     let (mut t, mut p, mut q1, mut q3, mut mean, mut n, mut profile) =
         (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+    let (mut ptime, mut dcp, mut spectrum) = (vec![], vec![], vec![]);
     for (m, v) in &by_min {
         if (v.len() as f64) < 0.9 * per_minute {
             continue; // partial minutes at recording edges and gaps
@@ -514,8 +545,24 @@ fn raw_series(out: &str, tail: usize, files: &[String]) -> Result<()> {
         let mut tt: Vec<f64> = v.iter().map(|x| x.0).collect();
         let mut e: Vec<f64> = v.iter().map(|x| x.1).collect();
         let mut mm: Vec<f64> = v.iter().map(|x| x.2).collect();
+        let mut dd: Vec<f64> = v.iter().map(|x| x.3).collect();
+        // Per-bin median over pulses (chi-square 2 dof: median/ln2 = mean).
+        let sp = &spec_min[m];
+        let np = v.len();
+        let mut col = vec![0f64; np];
+        let mut bins = vec![0f64; tail];
+        for (k, b) in bins.iter_mut().enumerate() {
+            for (j, c) in col.iter_mut().enumerate() {
+                *c = sp[j * tail + k] as f64;
+            }
+            *b = median(&mut col) / std::f64::consts::LN_2;
+        }
+        spectrum.extend_from_slice(&bins);
+        let mut nondc = bins[1..].to_vec();
+        p.push(median(&mut nondc));
         t.push(median(&mut tt));
-        p.push(median(&mut e));
+        dcp.push(median(&mut dd));
+        ptime.push(median(&mut e));
         q1.push(e[e.len() / 4]);
         q3.push(e[3 * e.len() / 4]);
         mean.push(median(&mut mm));
@@ -527,10 +574,23 @@ fn raw_series(out: &str, tail: usize, files: &[String]) -> Result<()> {
     let f = hdf5::File::create(out)?;
     write(&f, "utc_unix_s", &t)?;
     write(&f, "noise_power_adu2", &p)?;
-    write(&f, "noise_power_q1_adu2", &q1)?;
-    write(&f, "noise_power_q3_adu2", &q3)?;
-    write(&f, "tail_mean_power_median_adu2", &mean)?;
+    write(&f, "noise_power_time_median_adu2", &ptime)?;
+    write(&f, "noise_power_time_q1_adu2", &q1)?;
+    write(&f, "noise_power_time_q3_adu2", &q3)?;
+    write(&f, "tail_raw_mean_power_median_adu2", &mean)?;
+    write(&f, "tail_dc_power_median_adu2", &dcp)?;
     write(&f, "pulses", &n)?;
+    f.new_dataset::<f64>()
+        .shape((t.len(), tail))
+        .create("tail_spectrum_adu2")?
+        .write_raw(&spectrum)?;
+    let freq: Vec<f64> = (0..tail)
+        .map(|k| {
+            let k = if k < tail.div_ceil(2) { k as f64 } else { k as f64 - tail as f64 };
+            k * first.sample_rate_hz as f64 / tail as f64
+        })
+        .collect();
+    write(&f, "tail_spectrum_frequency_hz", &freq)?;
     f.new_dataset::<f64>()
         .shape((t.len(), npairs))
         .create("mean_power_profile_adu2")?
@@ -549,7 +609,7 @@ fn raw_series(out: &str, tail: usize, files: &[String]) -> Result<()> {
     attr(&f, "stored_samples", npairs as f64)?;
     attr(&f, "tail_samples", tail as f64)?;
     attr(&f, "tx_frequency_hz", first.tx_frequency_hz)?;
-    text(&f, "estimator", &format!("Raw receiver samples (int32 I, Q), no filtering. Per UTC minute with >= 90% of pulses: median over pulses of median(|x|^2)/ln2 over the last {tail} declared samples of each receive window. ADU^2 of the raw receiver. mean_power_profile_adu2: per-minute mean |x|^2 per stored sample; profile_delay_s: gate front + sample index / sample rate."))?;
+    text(&f, "estimator", &format!("Raw receiver samples (int32 I, Q), no filtering; last {tail} declared samples of each receive window, complex mean (receiver DC offset) removed per pulse. Per UTC minute with >= 90% of pulses. noise_power_adu2 (primary): median over non-DC bins of tail_spectrum_adu2, the per-bin median over pulses of |FFT|^2/N divided by ln2 (rejects narrowband spurs; a constant passband-shape factor cancels in the T_rx fit). noise_power_time_median_adu2: median over pulses of median(|x-mean|^2 N/(N-1))/ln2. tail_dc_power_median_adu2: median over pulses of |mean|^2. mean_power_profile_adu2: per-minute mean raw |x|^2 per stored sample (DC included); profile_delay_s: gate front + sample index / sample rate."))?;
     let mut src = String::new();
     for f in files {
         src.push_str(f);
