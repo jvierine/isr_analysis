@@ -103,7 +103,7 @@ pub fn screen_with(
     let mut max_fraction = 0f64;
     let mut probes = 0;
     for p in (0..np).step_by(stride) {
-        let cid = p % 64;
+        let cid = p % codes.len();
         let mut y = vec![C32::default(); nf];
         y[..n].copy_from_slice(&x[p * n..(p + 1) * n]);
         fft.process(&mut y);
