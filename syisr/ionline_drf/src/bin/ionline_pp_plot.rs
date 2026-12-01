@@ -13,7 +13,12 @@ use serde_json::Value;
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    ensure!(a.len() == 3, "PP_ROOT OUT_PREFIX");
+    ensure!(
+        (3..=4).contains(&a.len()),
+        "PP_ROOT OUT_PREFIX [NOISE_TEMPERATURE.h5]"
+    );
+    let tsys_path = a.get(3).cloned();
+    let npanels = if tsys_path.is_some() { 5 } else { 4 };
     let root = std::path::Path::new(&a[1]);
     let mut profiles: Vec<Value> = vec![];
     for e in std::fs::read_dir(root.join("fits"))? {
@@ -111,7 +116,7 @@ fn main() -> Result<()> {
         format!("{d0} to {d1}")
     };
     let mut f = Figure::new(IntendedUse::ArticleWide);
-    f.height_mm = 4. * 40. + 18.;
+    f.height_mm = npanels as f64 * 40. + 18.;
     let ticks = [
         vec![-2., -1., 0.],
         vec![500., 1500., 2500., 3500.],
@@ -145,6 +150,29 @@ fn main() -> Result<()> {
         ),
     ];
     let top = edges[ng].min(1000.);
+    // Clock-time ticks every 3 h; midnight ticks carry the date.
+    let time_ticks = |ax: &mut Axes| {
+        let first = (x[0] / 3.).ceil() as i64 * 3;
+        let ticks: Vec<f64> = (0..)
+            .map(|i| (first + 3 * i) as f64)
+            .take_while(|h| *h <= x[nx])
+            .collect();
+        let labels = ticks
+            .iter()
+            .map(|h| {
+                let t = chrono::DateTime::from_timestamp((t0 + h * 3600.) as i64, 0).unwrap();
+                if t.format("%H").to_string() == "00" {
+                    format!(r"$\text{{{}}}$", t.format("%d %b"))
+                } else {
+                    format!(r"$\text{{{}}}$", t.format("%H:%M"))
+                }
+            })
+            .collect();
+        ax.xticks = ticks;
+        ax.xminor_ticks = vec![];
+        ax.xticklabels = Some(labels);
+    };
+    let utc_label = format!(r"$\text{{UTC, {}}}$", span);
     for (k, (lim, norm, map, label)) in specs.into_iter().enumerate() {
         let scale = f.scale(Scale::new(lim, norm, map)?);
         let rect = Rect::new(20., 6. + k as f64 * 40., 130., 28.);
@@ -153,35 +181,16 @@ fn main() -> Result<()> {
             Axes::new(
                 [x[0], x[nx]],
                 [100., top],
-                if k == 3 {
-                    format!(r"$\text{{UTC, {}}}$", span)
+                if k + 1 == npanels {
+                    utc_label.clone()
                 } else {
                     String::new()
                 },
                 r"$h\;[\mathrm{km}]$",
             ),
         );
-        // Clock-time ticks every 3 h; midnight ticks carry the date.
         if let Some(ax) = panel.axes.as_mut() {
-            let first = (x[0] / 3.).ceil() as i64 * 3;
-            let ticks: Vec<f64> = (0..)
-                .map(|i| (first + 3 * i) as f64)
-                .take_while(|h| *h <= x[nx])
-                .collect();
-            let labels = ticks
-                .iter()
-                .map(|h| {
-                    let t = chrono::DateTime::from_timestamp((t0 + h * 3600.) as i64, 0).unwrap();
-                    if t.format("%H").to_string() == "00" {
-                        format!(r"$\text{{{}}}$", t.format("%d %b"))
-                    } else {
-                        format!(r"$\text{{{}}}$", t.format("%H:%M"))
-                    }
-                })
-                .collect();
-            ax.xticks = ticks;
-            ax.xminor_ticks = vec![];
-            ax.xticklabels = Some(labels);
+            time_ticks(ax);
         }
         let clipped: Vec<f64> = fields[k]
             .iter()
@@ -208,6 +217,57 @@ fn main() -> Result<()> {
         );
         bar.horizontal = false;
         f.colorbars.push(bar);
+    }
+    if let Some(path) = &tsys_path {
+        let h = hdf5::File::open(path)?;
+        let t: Vec<f64> = h.dataset("utc_unix_s")?.read_raw()?;
+        let tsys: Vec<f64> = h.dataset("system_temperature_k")?.read_raw()?;
+        let tsky: Vec<f64> = h.dataset("sky_temperature_k")?.read_raw()?;
+        let hours: Vec<f64> = t.iter().map(|v| (v - t0) / 3600.).collect();
+        let inside = |i: &usize| hours[*i] >= x[0] && hours[*i] <= x[nx];
+        let ymax = (0..t.len())
+            .filter(inside)
+            .map(|i| tsys[i])
+            .fold(0., f64::max)
+            * 1.15;
+        let mut ax = Axes::new(
+            [x[0], x[nx]],
+            [0., ymax],
+            utc_label.clone(),
+            r"$T\;[\mathrm{K}]$",
+        );
+        time_ticks(&mut ax);
+        let mut panel = Panel::new(Rect::new(20., 6. + 4. * 40., 130., 28.), ax);
+        for (series, (y, label)) in [
+            (&tsys, r"$T_\mathrm{sys}$"),
+            (&tsky, r"$T_\mathrm{sky}$ (GSM2016)"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Lines break across recording gaps longer than five minutes.
+            let mut segments: Vec<Vec<[f64; 2]>> = vec![vec![]];
+            for i in (0..t.len()).filter(inside) {
+                if let Some(last) = segments.last().unwrap().last() {
+                    if hours[i] - last[0] > 5. / 60. {
+                        segments.push(vec![]);
+                    }
+                }
+                segments.last_mut().unwrap().push([hours[i], y[i]]);
+            }
+            for (j, seg) in segments.into_iter().filter(|s| !s.is_empty()).enumerate() {
+                let line = Line::series(seg, series);
+                if j == 0 {
+                    let key = line.legend(label);
+                    match &mut panel.legend {
+                        Some(l) => l.entries.push(key),
+                        None => panel.legend = Some(Legend::new(vec![key])),
+                    }
+                }
+                panel.push(Layer::Line(line));
+            }
+        }
+        f.panels.push(panel);
     }
     for ext in ["png", "svg"] {
         f.save(format!("{}.{ext}", a[2]))?;
