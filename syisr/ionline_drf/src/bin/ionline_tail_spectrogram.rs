@@ -29,7 +29,6 @@ fn main() -> Result<()> {
         (a[2].parse()?, a[3].parse()?, a[4].parse()?, a[5].parse()?);
     let rate = OUTPUT_RATE as f64;
     let ch = root.join(CHANNEL);
-    let mut reader = rdigital_rf::Reader::open([&ch])?;
     let window: Vec<f32> = (0..NFFT)
         .map(|i| {
             (std::f64::consts::PI * (i as f64 + 0.5) / NFFT as f64)
@@ -43,45 +42,72 @@ fn main() -> Result<()> {
         .map(|i| (i as f64 - (NFFT / 2) as f64) * rate / NFFT as f64)
         .collect();
     let band: Vec<usize> = (0..NFFT).filter(|&i| freq[i].abs() <= 60e3).collect();
-    let (mut times, mut rows, mut counts) = (vec![], vec![], vec![]);
-    let mut buf = vec![Complex32::default(); NFFT];
-    let mut s = t0;
-    while s < t1 {
-        let start = (s * rate) as u64;
-        let recs = match pulses::read(&ch, start, start + (dur * rate) as u64) {
-            Ok(r) => r,
-            Err(_) => {
-                s += step;
-                continue;
+    let saved = PathBuf::from(format!("{}.h5", a[6]));
+    let mut means: Vec<Vec<f64>> = vec![];
+    let (times, rows, counts) = if saved.exists() {
+        // Re-render from a previous run's spectra.
+        let h = hdf5::File::open(&saved)?;
+        let times: Vec<f64> = h.dataset("utc_unix_s")?.read_raw()?;
+        let counts: Vec<f64> = h.dataset("pulses")?.read_raw()?;
+        let flat: Vec<f64> = h.dataset("psd_adu2_per_hz")?.read_raw()?;
+        let rows: Vec<Vec<f64>> = flat.chunks(NFFT).map(|c| c.to_vec()).collect();
+        (times, rows, counts)
+    } else {
+        let mut reader = rdigital_rf::Reader::open([&ch])?;
+        let (mut times, mut rows, mut counts) = (vec![], vec![], vec![]);
+        let mut buf = vec![Complex32::default(); NFFT];
+        let mut s = t0;
+        while s < t1 {
+            let start = (s * rate) as u64;
+            let recs = match pulses::read(&ch, start, start + (dur * rate) as u64) {
+                Ok(r) => r,
+                Err(_) => {
+                    s += step;
+                    continue;
+                }
+            };
+            // Per-bin periodograms of every pulse; the robust spectrum is the
+            // per-bin median / ln 2 (exponential statistics), so occasional
+            // strong pulses (interference, satellites) do not dominate.
+            let mut per: Vec<Vec<f64>> = vec![vec![]; NFFT];
+            let mut sum = vec![0f64; NFFT];
+            let mut n = 0usize;
+            for r in &recs {
+                if r.outputs < NFFT as u64 {
+                    continue;
+                }
+                let lo = r.first_output + r.outputs - NFFT as u64;
+                let x = reader
+                    .read_as::<Complex32>(CHANNEL, lo..lo + NFFT as u64, 0)?
+                    .into_contiguous()?;
+                for (b, (v, w)) in buf.iter_mut().zip(x.iter().zip(&window)) {
+                    *b = v * *w;
+                }
+                fft.process(&mut buf);
+                for (i, b) in buf.iter().enumerate() {
+                    let v = b.norm_sqr() as f64 / (wpow * rate);
+                    per[(i + NFFT / 2) % NFFT].push(v);
+                    sum[(i + NFFT / 2) % NFFT] += v;
+                }
+                n += 1;
             }
-        };
-        let mut acc = vec![0f64; NFFT];
-        let mut n = 0usize;
-        for r in &recs {
-            if r.outputs < NFFT as u64 {
-                continue;
+            if n > 0 {
+                let acc: Vec<f64> = per
+                    .iter_mut()
+                    .map(|v| {
+                        v.sort_by(|a, b| a.total_cmp(b));
+                        v[v.len() / 2] / std::f64::consts::LN_2
+                    })
+                    .collect();
+                times.push(s + 0.5 * dur);
+                rows.push(acc);
+                means.push(sum.iter().map(|v| v / n as f64).collect::<Vec<f64>>());
+                counts.push(n as f64);
             }
-            let lo = r.first_output + r.outputs - NFFT as u64;
-            let x = reader
-                .read_as::<Complex32>(CHANNEL, lo..lo + NFFT as u64, 0)?
-                .into_contiguous()?;
-            for (b, (v, w)) in buf.iter_mut().zip(x.iter().zip(&window)) {
-                *b = v * *w;
-            }
-            fft.process(&mut buf);
-            for (i, b) in buf.iter().enumerate() {
-                acc[(i + NFFT / 2) % NFFT] += b.norm_sqr() as f64 / (wpow * rate);
-            }
-            n += 1;
+            s += step;
         }
-        if n > 0 {
-            acc.iter_mut().for_each(|v| *v /= n as f64);
-            times.push(s + 0.5 * dur);
-            rows.push(acc);
-            counts.push(n as f64);
-        }
-        s += step;
-    }
+        (times, rows, counts)
+    };
     ensure!(!rows.is_empty(), "no pulses");
     let nt = rows.len();
     // Predicted white-noise shape after filtering and decimation.
@@ -116,32 +142,39 @@ fn main() -> Result<()> {
         })
         .collect();
 
-    let out = hdf5::File::create(format!("{}.h5", a[6]))?;
-    out.new_dataset_builder()
-        .with_data(&freq)
-        .create("frequency_hz")?;
-    out.new_dataset_builder()
-        .with_data(&times)
-        .create("utc_unix_s")?;
-    out.new_dataset_builder()
-        .with_data(&counts)
-        .create("pulses")?;
-    let flat: Vec<f64> = rows.iter().flatten().copied().collect();
-    out.new_dataset::<f64>()
-        .shape((nt, NFFT))
-        .create("psd_adu2_per_hz")?
-        .write_raw(&flat)?;
-    out.new_dataset_builder()
-        .with_data(&mean)
-        .create("mean_psd_adu2_per_hz")?;
     let pred: Vec<f64> = shape.iter().map(|v| v * level).collect();
-    out.new_dataset_builder()
-        .with_data(&pred)
-        .create("predicted_white_noise_psd_adu2_per_hz")?;
-    out.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create("description")?.write_scalar(
-        &"End-of-IPP Hann periodograms (last 512 samples of each 200 kHz receive window), averaged per interval; frequency relative to 430 MHz. Predicted: decimated FIR power response for white input, scaled to the mean within +-60 kHz."
+    if !saved.exists() {
+        let out = hdf5::File::create(&saved)?;
+        out.new_dataset_builder()
+            .with_data(&freq)
+            .create("frequency_hz")?;
+        out.new_dataset_builder()
+            .with_data(&times)
+            .create("utc_unix_s")?;
+        out.new_dataset_builder()
+            .with_data(&counts)
+            .create("pulses")?;
+        let flat: Vec<f64> = rows.iter().flatten().copied().collect();
+        out.new_dataset::<f64>()
+            .shape((nt, NFFT))
+            .create("psd_adu2_per_hz")?
+            .write_raw(&flat)?;
+        let flat_mean: Vec<f64> = means.iter().flatten().copied().collect();
+        out.new_dataset::<f64>()
+            .shape((nt, NFFT))
+            .create("mean_periodogram_adu2_per_hz")?
+            .write_raw(&flat_mean)?;
+        out.new_dataset_builder()
+            .with_data(&mean)
+            .create("mean_psd_adu2_per_hz")?;
+        out.new_dataset_builder()
+            .with_data(&pred)
+            .create("predicted_white_noise_psd_adu2_per_hz")?;
+        out.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create("description")?.write_scalar(
+        &"End-of-IPP Hann periodograms (last 512 samples of each 200 kHz receive window). psd_adu2_per_hz is the per-bin median over pulses / ln 2 (robust); mean_periodogram_adu2_per_hz is the plain mean; frequency relative to 430 MHz. Predicted: decimated FIR power response for white input, scaled to the mean within +-60 kHz."
             .parse::<hdf5::types::VarLenUnicode>()?,
     )?;
+    }
 
     // Figure.
     let tday = (times[0] / 86400.).floor() * 86400.;
@@ -222,11 +255,11 @@ fn main() -> Result<()> {
             r"$\mathrm{relative\ PSD}\;[\mathrm{dB}]$",
         ),
     );
-    pb.plot(db(&mean), "measured, day average");
+    pb.plot(db(&mean), "measured, robust average");
     pb.plot(db(&pred), "predicted FIR noise shape");
     f.panels.push(pb);
-    f.labels.push(Label::new(r"$a)$", 12., 5.));
-    f.labels.push(Label::new(r"$b)$", 12., 70.));
+    f.labels.push(Label::new(r"$a)$", 6., 4.));
+    f.labels.push(Label::new(r"$b)$", 6., 70.));
     for ext in ["png", "svg"] {
         f.save(format!("{}.{ext}", a[6]))?;
     }
