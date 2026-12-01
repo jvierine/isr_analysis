@@ -13,11 +13,14 @@ whose alias residual is below 5 km is taken as the identification.
 
 The range model fitted over identified passes is
 
-    r_obs = R - n U_eff - delta,
+    R(t) - r_obs = n U_eff + delta - Rdot(t) dt,
 
 with delta the constant range offset (hardware delay, filter and code
-alignment) and U_eff the effective alias step (the true pulse interval).
-Light time is included: R is evaluated at the reflection epoch.
+alignment), U_eff the effective alias step (the true pulse interval) and dt
+a frame time-stamp error. Passes with a predicted beam offset below 2 deg
+enter the fit; 3-sigma outliers are removed iteratively. The echo of the
+pulse transmitted n IPP earlier reflects within about 1 ms of the frame
+time, which changes R by less than 10 m and is neglected.
 """
 import sys
 from datetime import datetime, timezone
@@ -124,7 +127,6 @@ for p in passes:
     ok = (err == 0) & (off < MAX_OFFSET_DEG)
     best = None
     for j in np.where(ok)[0]:
-        # light time: reflection at t + R/c after the transmit epoch
         n = int(round((rng[j] - p["r_obs"]) / U_NOM))
         res = rng[j] - n * U_NOM - p["r_obs"]
         if abs(res) < 5 and (best is None or off[j] < off[best[0]]):
@@ -139,19 +141,37 @@ for p in passes:
 
 ided = [r for r in rows if "R" in r]
 print(f"identified {len(ided)} of {len(rows)} passes")
-if len(ided) >= 2:
+fit = {}
+use = np.array([r["offset_deg"] < 2.0 for r in ided])
+if use.sum() >= 4:
     y = np.array([r["R"] - r["r_obs"] for r in ided])
-    A = np.array([[r["n_alias"], 1.0] for r in ided])  # R - r_obs = n U + delta
-    sol, *_ = np.linalg.lstsq(A, y, rcond=None)
-    U_eff, delta = sol
-    resid = y - A @ sol
-    print(f"U_eff = {U_eff:.4f} km (nominal {U_NOM:.4f}; IPP {2 * U_eff / C_KM * 1e6:.3f} us), delta = {delta * 1e3:.0f} m, rms {np.std(resid) * 1e3:.0f} m")
+    A = np.array([[r["n_alias"], 1.0, -r["rate_pred"]] for r in ided])
+    for _ in range(10):
+        sol, *_ = np.linalg.lstsq(A[use], y[use], rcond=None)
+        res = y - A @ sol
+        sig = np.std(res[use], ddof=3)
+        new = use & (np.abs(res) < 3 * sig)
+        if (new == use).all():
+            break
+        use = new
+    cov = sig**2 * np.linalg.inv(A[use].T @ A[use])
+    err = np.sqrt(np.diag(cov))
+    U_eff, delta, dt = sol
+    fit = dict(alias_step_km=U_eff, alias_step_err_km=err[0], range_offset_km=delta, range_offset_err_km=err[1],
+               time_offset_s=dt, time_offset_err_s=err[2], rms_km=sig, n_used=float(use.sum()),
+               ipp_us=2 * U_eff / C_KM * 1e6, ipp_err_us=2 * err[0] / C_KM * 1e6)
+    for r, u, e in zip(ided, use, res):
+        r["fit_used"], r["fit_resid_km"] = float(u), e
+    print(f"used {use.sum()}: U = {U_eff:.4f} +- {err[0]:.4f} km (IPP {fit['ipp_us']:.3f} +- {fit['ipp_err_us']:.3f} us), "
+          f"delta = {delta * 1e3:.0f} +- {err[1] * 1e3:.0f} m, dt = {dt * 1e3:.1f} +- {err[2] * 1e3:.1f} ms, rms {sig * 1e3:.0f} m")
 with h5py.File(out_path, "w") as o:
     allk = sorted({k for r in rows for k in r if k != "name"})
     for k in allk:
         o[k] = np.array([r.get(k, np.nan) for r in rows], dtype=float)
     o["name"] = np.array([r.get("name", "") for r in rows], dtype=h5py.string_dtype())
     o.attrs["alias_step_nominal_km"] = U_NOM
+    for k, v in fit.items():
+        o.attrs["fit_" + k] = v
     o.attrs["site_lat_deg"], o.attrs["site_lon_deg"], o.attrs["site_h_m"] = SITE["lat"], SITE["lon"], SITE["h_m"]
 for r in rows:
     s = f"{r['t']:.1f} {'V' if r['vertical'] else 'O'} r_obs={r['r_obs']:8.3f} snr={r['snr']:10.0f} rate={r['rate']:6.3f}"

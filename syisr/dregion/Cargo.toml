@@ -23,3 +23,6 @@ required-features = ["plot"]
 [[bin]]
 name = "plot-rd"
 required-features = ["plot"]
+[[bin]]
+name = "plot-memo"
+required-features = ["plot"]
