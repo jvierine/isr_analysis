@@ -1,0 +1,176 @@
+\documentclass[11pt]{article}
+% UiT memo style from ~/src/uit-memo-style at 06dd4b1.
+\usepackage{uitmemo}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{siunitx}
+\sisetup{separate-uncertainty=true}
+\usepackage{url}
+\hidescriptprovenance
+\makeatletter\newcommand{\tablerows}[1]{\@@input #1 }\makeatother
+\renewcommand{\uitseries}{SYISR D-REGION MEMO SERIES}
+\renewcommand{\uitprefix}{SYISR-D}
+
+% Provenance (not rendered):
+%   raw data  $DATA_ROOT/L0/2025/Dregion/20251201/SY_2025_12_01_11_51_15.dat1-1-*
+%   spectra   syisr-dregion-rd (run_rd.slurm), $OUTPUT_ROOT/dregion/rd2025/utc/
+%   targets   syisr-dregion-hits (run_hits.slurm), $OUTPUT_ROOT/dregion/hits-utc/
+%   analysis  analysis/hit_tracks.py, nearest_epoch.py (ref 2025-12-01T05:00Z), match_tle.py, calibrate.py
+%   figures   plot-memo cal|prof, plot-rd --range-offset --label 0 --frame 8 --beam 0
+%   orbits    Space-Track gp_history 2025-11-30..2025-12-03 (tleget), nearest epoch per object
+%   code      syisr/dregion on branch dregion-mf
+
+\begin{document}
+\uitmemo{1}{2026-12-01}{Ning Zhang}{Juha Vierinen}{Range of the D- and E-region echoes on 2025-12-01, calibrated with satellite transits}
+\makeuitmemo
+
+\section*{Summary}
+The 2025-12-01 SYISR D-region experiment shows two echo layers in both beams.
+A Doppler-confined D-region echo, about $\pm\SI{150}{Hz}$ wide, peaks at
+\SI{84.8}{km} altitude in the vertical beam and \SI{85.5}{km} in the
+$75^\circ$ elevation beam. A broad-spectrum E-region layer peaks at \SI{102.7}{km}
+and \SI{102.9}{km}. These altitudes include a range correction of
+$\delta = \SI{-1.19 \pm 0.06}{km}$ derived from ten catalogued satellite
+transits: ranges computed from the recorded gate timing are \SI{1.19}{km}
+too long, equivalent to \SI{7.96}{\micro s} of unaccounted two-way delay.
+The frame time stamps are Beijing time (UTC$+8$), not UTC.
+
+\section*{Experiment and data}
+The recordings span 03:51--06:05~UTC (11:51--14:05 Beijing time). The raw files are in
+\path{$DATA_ROOT/L0/2025/Dregion/20251201/}. The \SI{430}{MHz} transmitter
+sends a 13-bit Barker code with \SI{5}{\micro s} bauds (\SI{65}{\micro s} pulse)
+every \SI{1625}{\micro s}. Complex samples at \SI{4}{MHz} cover about
+\SIrange{10}{200}{km} range, 16 pulses per recorded frame. The beam alternates in
+blocks of roughly one minute between vertical and azimuth $90^\circ$, elevation $75^\circ$.
+The site is \SI{18.3492}{\degree N}, \SI{109.6222}{\degree E}, \SI{50}{m}.
+
+\section*{Processing}
+Each pulse is matched filtered with the Barker code. Range is
+$r = \tfrac{c}{2}\,(t_\mathrm{g} + l/f_s)$, with $t_\mathrm{g}$ the recorded gate
+delay and $l$ the sample at which the code starts. Gates are
+\SI{0.75}{km} apart, equal to the code range resolution. For every gate a
+Hann-windowed Fourier transform over 32 consecutive pulses of one beam gives a
+spectrum covering $\pm\SI{308}{Hz}$ in \SI{19}{Hz} bins. Blocks are rejected
+gate by gate when their power exceeds the gate median by more than six robust
+standard deviations, which removes meteor head echoes and satellites (0.5\,\% of
+blocks dropped entirely). Spectra are averaged over \SI{5}{min} per beam. The
+noise spectrum, the median over \SIrange{30}{50}{km}, is subtracted and the
+result divided by the mean noise level.
+
+Two components are separated. The \emph{broad} component of a gate is its
+spectral median beyond $|f| = \SI{250}{Hz}$; it contains scatter wider than the
+Doppler window. The \emph{Doppler-confined} component is the remainder.
+Figure~\ref{fig:example} shows one \SI{5}{min} vertical spectrum after removing
+the broad component.
+
+\begin{figure}[tbp]
+\centering
+\input{fig-rd-example.include.tex}
+\caption{Vertical-beam range--Doppler spectrum, 2025-12-01 04:35--04:40 UTC,
+with the broad component of each gate removed. Right: Doppler-integrated SNR.
+Altitudes include the satellite range correction.}
+\label{fig:example}
+\end{figure}
+
+\section*{Range calibration with satellites}
+Objects in low Earth orbit lie far outside the receive window. An echo from
+slant range $R$ appears in the window of a later pulse at
+\begin{equation}
+r_\mathrm{obs} = R - nU - \delta, \qquad U = \tfrac{c}{2}\,T_\mathrm{IPP} = \SI{243.581}{km},
+\end{equation}
+with alias order $n$. Point targets were detected in every frame by incoherent
+summation of the matched-filter power over the frame's 16 pulses. Each
+detection was refined with an intra-pulse Doppler search over $\pm\SI{25}{kHz}$
+and a parabolic fit to the Doppler-compensated range peak. Linking detections
+gave 91 passes. Space-Track element sets for 30~November to 3~December 2025
+were reduced to the epoch nearest 05:00 UTC for each of 27\,517 objects and
+propagated with SGP4. A pass is identified with the catalogued object closest
+to the beam axis whose predicted range satisfies the alias relation to within
+\SI{5}{km}.
+
+Thirty-four passes are identified, mostly Starlink, Globalstar, Iridium and
+Qianfan satellites. Measured range rates agree with the predictions to
+\SI{0.08}{km/s} rms (Figure~\ref{fig:cal}b). Twenty candidates have catalogue
+epochs within one day, beam offsets below $2^\circ$ and $n \geq 2$. Sixteen of
+these lie within \SI{0.5}{km} of the candidate median. The ten strongest of these,
+from distinct objects within $1.6^\circ$ of the beam axis, form the calibration
+set (Table~\ref{tab:cal}). They give $\delta = \SI{-1.194 \pm 0.057}{km}$, with a
+scatter of \SI{0.18}{km} per pass. All 16 give \SI{-1.166 \pm 0.037}{km}.
+
+Residuals do not depend on $n$ between 2 and 6, so the pulse interval is
+consistent with \SI{1625}{\micro s}. The five identified objects
+below \SI{450}{km} ($n = 1$) scatter between \SI{-1.0}{} and \SI{+0.4}{km}. These
+are low or descending Starlink satellites, whose catalogue orbits are the least
+reliable; they are excluded from the fit.
+
+\begin{table}[tbp]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{llllrrrrrr}
+\toprule
+UTC & Beam & Object (NORAD) & $R$ (km) & $n$ & $r_\mathrm{obs}$ (km) & $R-nU-r_\mathrm{obs}$ (km) & Offset ($^\circ$) & $\dot r$ (km/s) & $\dot R$ (km/s)\\
+\midrule
+\tablerows{calibration_table.tex}
+\bottomrule
+\end{tabular}
+\caption{Calibration set. V: vertical; O: $75^\circ$ elevation. $R$ and $\dot R$ are
+the predicted slant range and range rate at the time of peak echo power. Offset is the
+predicted angle from the beam axis. $\dot r$ is the measured range rate.}
+\label{tab:cal}
+\end{table}
+
+\begin{figure}[tbp]
+\centering
+\input{fig-calibration.include.tex}
+\caption{(a) Predicted range minus aliased observed range for identified passes.
+The dashed line is the calibration-set mean $\delta$. Outliers are candidates
+more than \SI{0.5}{km} from the median. (b) Measured against predicted range rate.}
+\label{fig:cal}
+\end{figure}
+
+The uncertainty of $\delta$ is dominated by catalogue orbit errors. The passes
+cross the beam nearly perpendicular to the line of sight, so along-track orbit
+errors mainly shift the transit time rather than the range. The \SI{0.18}{km}
+per-pass scatter is a quarter of the \SI{0.75}{km} range resolution.
+
+\section*{Echo altitudes}
+Figure~\ref{fig:prof} shows SNR profiles averaged over the experiment, with
+calibrated range converted to altitude over a spherical Earth.
+
+\begin{itemize}
+\item \textbf{D region.} The Doppler-confined echo peaks at \SI{84.8}{km} in the
+vertical beam (half maximum \SIrange{83.3}{93.0}{km}) and at \SI{85.5}{km} in the
+$75^\circ$ beam (\SIrange{82.6}{90.6}{km}). Its peak SNR is 0.027.
+\item \textbf{E region.} The broad component peaks at \SI{102.7}{km} and
+\SI{102.9}{km}, with peak SNR 0.52--0.56. Half maximum spans
+\SIrange{95}{119}{km} vertically and \SIrange{94}{126}{km} obliquely.
+\end{itemize}
+
+The observed E peak ranges are \SI{103.9}{km} vertically and \SI{107.7}{km}
+obliquely. Their ratio is $1/\sin 75^\circ$, as expected for a real layer.
+F-region scatter from the previous pulse would fold to this range from about
+\SI{345}{km} altitude, but would then appear about \SI{12}{km} apart in the two
+beams.
+
+\begin{figure}[!htbp]
+\centering
+\input{fig-profiles.include.tex}
+\caption{SNR against calibrated altitude, averaged over 26 five-minute spectra per
+beam. The Doppler-confined part is enlarged ten times. The spike near
+\SI{72}{km} in the vertical beam comes from residual transits of the
+\SI{550}{km} Starlink shell, which fold to that range.}
+\label{fig:prof}
+\end{figure}
+
+The broad level of 0.07--0.12 below \SI{85}{km} is consistent with F-region
+scatter from the previous pulse folding into the window. It is not used in the
+altitudes above.
+
+\section*{Recommendation}
+Apply $\delta = \SI{-1.19}{km}$ (add to the computed range), equivalently
+subtract \SI{7.96}{\micro s} from the gate delay, for this mode. If the same
+receiver path and timing reference are used, the correction should carry over
+to other modes; repeating the satellite check on 2025-12-02 and 2025-12-11
+would confirm this. Header times must be shifted by $-8$~h to UTC.
+
+\end{document}
