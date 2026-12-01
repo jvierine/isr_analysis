@@ -279,7 +279,8 @@ fn main() -> Result<()> {
                 }
                 let ws = t0 + w as f64 * window;
                 let result = (|| -> Result<usize> {
-                    let (layout, mut runs) = syisr_ac::drf_input::read(drf, ws, ws + window)?;
+                    let (layout, mut runs) =
+                        syisr_ac::drf_input::read_cycle(drf, ws, ws + window, codes.len() as u64)?;
                     runs.sort_by_key(|r| std::cmp::Reverse(r.frames.len()));
                     let mut n = 0;
                     for (k, mut run) in runs.into_iter().take(16).enumerate() {

@@ -78,8 +78,8 @@ pub fn phase(path: &Path) -> Result<Vec<Vec<f64>>> {
         })
         .collect::<Result<_>>()?;
     ensure!(
-        c.len() == 64 && c.iter().all(|a| a.len() == 32),
-        "64x32 phase table required"
+        (c.len() == 64 || c.len() == 32) && c.iter().all(|a| a.len() == 32),
+        "64x32 (strong) or 32x32 (weak subset) phase table required"
     );
     Ok(c)
 }
@@ -99,18 +99,25 @@ fn make_plan(
     let mut plans = vec![];
     for gate in &grid {
         for lag in 1..=NL {
-            let mut coeff = vec![0f64; 64 * n];
+            let nk = codes.len();
+            let mut coeff = vec![0f64; nk * n];
+            // A 32-code (weak) cycle cancels only whole-baud cross terms: no
+            // half-baud (odd sample) lag estimates are formed.
+            if nk == 32 && lag % 2 == 1 {
+                plans.push(vec![]);
+                continue;
+            }
             let branches: Vec<_> = [(0, lag / 2), (1, (lag + 1) / 2)]
                 .into_iter()
                 .filter(|(_, l)| *l > 0)
                 .collect();
             for (a, l) in &branches {
                 let factor =
-                    (if lag % 2 == 1 { 2. } else { 1. }) / (branches.len() * 64 * (32 - l)) as f64;
+                    (if lag % 2 == 1 { 2. } else { 1. }) / (branches.len() * nk * (32 - l)) as f64;
                 for b in 0..32 - l {
                     for (j, weight) in gate.native_cells.iter().zip(&gate.weights) {
                         let k = j * 2 + b * 2 + a;
-                        for c in 0..64 {
+                        for c in 0..nk {
                             coeff[c * n + k] += factor * weight * codes[c][b] * codes[c][b + l];
                         }
                     }
@@ -195,19 +202,20 @@ pub fn decode_frames(
         .iter()
         .position(|f| f.header.little_code == 0)
         .ok_or_else(|| anyhow::anyhow!("no full cycle"))?;
-    let np = (frames.len() - first) / 64 * 64;
-    ensure!(np >= 64, "no complete code cycle");
+    let nk = codes.len();
+    let np = (frames.len() - first) / nk * nk;
+    ensure!(np >= nk, "no complete code cycle");
     let frames = &frames[first..first + np];
     ensure!(
         frames
             .iter()
             .enumerate()
-            .all(|(p, f)| f.header.little_code as usize == p % 64),
+            .all(|(p, f)| f.header.little_code as usize == p % nk),
         "code phase sequence changed"
     );
     let x: Vec<C32> = frames.iter().flat_map(|f| f.iq.clone()).collect();
     let (mask, summary) = screen_with(&x, np, n, codes, 4, layout.sample_period_s);
-    let nc = np / 64;
+    let nc = np / nk;
     let mut noise = vec![C::default(); NL + 1];
     for l in 0..=NL {
         let mut count = 0;
@@ -227,11 +235,11 @@ pub fn decode_frames(
     }
     // Stationary-coherence detector uses independent first/second repeat halves.
     let mut ground = vec![];
-    let mut means = vec![C::default(); 64 * n];
-    let mut mean_count = vec![0usize; 64 * n];
-    for c in 0..64 {
+    let mut means = vec![C::default(); nk * n];
+    let mut mean_count = vec![0usize; nk * n];
+    for c in 0..nk {
         for k in 0..n {
-            for p in (c..np).step_by(64) {
+            for p in (c..np).step_by(nk) {
                 if mask[p * n + k] == 0 {
                     means[c * n + k] += C::new(x[p * n + k].re as f64, x[p * n + k].im as f64);
                     mean_count[c * n + k] += 1;
@@ -244,11 +252,11 @@ pub fn decode_frames(
     }
     for k in 0..n {
         let (mut cross, mut variance) = (0., 0.);
-        for c in 0..64 {
+        for c in 0..nk {
             let mut half = [C::default(); 2];
             let mut count = [0usize; 2];
             let mut energy = [0.; 2];
-            for (p, q) in (c..np).step_by(64).enumerate() {
+            for (p, q) in (c..np).step_by(nk).enumerate() {
                 let part = usize::from(p >= nc / 2);
                 if mask[q * n + k] == 0 {
                     let v = C::new(x[q * n + k].re as f64, x[q * n + k].im as f64);
@@ -299,9 +307,9 @@ pub fn decode_frames(
         for (gate, coeff) in plans.iter().enumerate() {
             let l = gate % NL + 1;
             let mut sum = C::default();
-            let mut good = true;
+            let mut good = !coeff.is_empty();
             for a in coeff {
-                let p = cycle * 64 + a.p;
+                let p = cycle * nk + a.p;
                 let i = p * n + a.k;
                 let j = i + l;
                 if mask[i] != 0 || mask[j] != 0 {
@@ -335,7 +343,7 @@ pub fn decode_frames(
         pulses: np,
         cycles: nc,
         cycle_time: (0..nc)
-            .map(|c| frames[c * 64].header.header_clock_unix_s - 28800.)
+            .map(|c| frames[c * nk].header.header_clock_unix_s - 28800.)
             .collect(),
         heights,
         ranges,
@@ -436,6 +444,34 @@ mod native_tests {
                     "gate{g} lag{lag}: {estimate}"
                 );
                 assert!(background.abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn weak_32_code_cycle_decodes_whole_baud_lags_only() {
+        let all = phase(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/m32-reference.bc"))).unwrap();
+        let c: Vec<Vec<f64>> = all[..32].to_vec();
+        let layout = Layout { samples: 1838, sample_period_s: 5e-6, first_sample_delay_s: 475e-6, quiet: (1725, 1775) };
+        let p = plan_layout(&c, 90., &layout);
+        let (plans, grid) = p.as_ref();
+        for g in [0, grid.len() / 2, grid.len() - 1] {
+            for lag in 1..=NL {
+                let coeff = &plans[g * NL + lag - 1];
+                if lag % 2 == 1 {
+                    assert!(coeff.is_empty(), "half-baud lag {lag} formed");
+                    continue;
+                }
+                let raw: Vec<f64> = (0..32)
+                    .map(|code| (0..64 - lag).map(|s| c[code][s / 2] * c[code][(s + lag) / 2]).sum())
+                    .collect();
+                let estimate: f64 = coeff.iter().map(|a| a.w * raw[a.p]).sum();
+                let background: f64 = coeff.iter().map(|a| a.w).sum();
+                assert!((estimate - 2.).abs() < 1e-10, "gate{g} lag{lag}: {estimate}");
+                // Unlike the full set, weak-subset weights need not sum to zero:
+                // uncoded stationary lag products (receiver noise) are removed by
+                // the explicit noise[l] subtraction before weighting, not by the code.
+                assert!(background.is_finite());
             }
         }
     }

@@ -76,6 +76,10 @@ pub struct Run {
 
 /// Read [start_unix, end_unix) and return the layout plus every consistent run.
 pub fn read(root: &Path, start_unix: f64, end_unix: f64) -> Result<(Layout, Vec<Run>)> {
+    read_cycle(root, start_unix, end_unix, 64)
+}
+/// As `read`, for a code cycle of `cycle` phases (64 strong, 32 weak subset).
+pub fn read_cycle(root: &Path, start_unix: f64, end_unix: f64, cycle: u64) -> Result<(Layout, Vec<Run>)> {
     let ch = channel_dir(root);
     let start = (start_unix * OUTPUT_RATE).round() as u64;
     let end = (end_unix * OUTPUT_RATE).round() as u64;
@@ -134,7 +138,7 @@ pub fn read(root: &Path, start_unix: f64, end_unix: f64) -> Result<(Layout, Vec<
         let consistent = match last {
             None => true,
             Some((p, spacing, ph)) => {
-                (phase as u64 == (ph as u64 + 1) % 64) && (spacing == 0 || r.pulse - p == spacing)
+                (phase as u64 == (ph as u64 + 1) % cycle) && (spacing == 0 || r.pulse - p == spacing)
             }
         };
         if !consistent {

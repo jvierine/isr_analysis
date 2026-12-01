@@ -50,10 +50,10 @@ fn gram(codes: &[Vec<f64>]) -> Vec<f64> {
     let mut g = vec![0.; 1024 * 1024];
     for a in 0..1024 {
         for b in 0..1024 {
-            g[a * 1024 + b] = (0..64)
+            g[a * 1024 + b] = (0..codes.len())
                 .map(|c| codes[c][a / 32] * codes[c][a % 32] * codes[c][b / 32] * codes[c][b % 32])
                 .sum::<f64>()
-                / 64.;
+                / codes.len() as f64;
         }
     }
     g
@@ -304,6 +304,14 @@ pub fn fit(
         *v /= pulses as f64;
     }
     let response = kernel(codes, &noise, period);
+    // Lags formed by the decoder (weak 32-code cycles omit half-baud lags).
+    let used: Vec<bool> = (0..NL)
+        .map(|l| {
+            dwells.iter().any(|d| {
+                (0..d.cycles).any(|c| (0..ng).any(|g| d.valid[c * ng * NL + g * NL + l]))
+            })
+        })
+        .collect();
     let mut gates = vec![];
     let mut calibration = vec![];
     let mut gainscatter = vec![];
@@ -345,6 +353,9 @@ pub fn fit(
                             n += 1;
                         }
                     }
+                    if !used[l] {
+                        continue; // excluded lag: zero, uninformative below
+                    }
                     if n < 2 {
                         good = false;
                         break;
@@ -368,7 +379,7 @@ pub fn fit(
             .map(|v| v.re)
             .chain(observed.iter().map(|v| v.im))
             .collect();
-        if groups.len() < 6 || count.iter().any(|n| *n < 8) {
+        if groups.len() < 6 || count.iter().zip(&used).any(|(n, u)| *u && *n < 8) {
             gates.push(Gate {
                 altitude_km: height,
                 range_km: range,
@@ -414,6 +425,19 @@ pub fn fit(
                 }
             }
             cov[(i, i)] += floor;
+        }
+        // Excluded lags carry no information: decouple and give them a
+        // variance so large that whitening removes them from the likelihood.
+        for l in (0..NL).filter(|l| !used[*l]) {
+            for k in [l, l + NL] {
+                for j in 0..m {
+                    if j != k {
+                        cov[(k, j)] = 0.;
+                        cov[(j, k)] = 0.;
+                    }
+                }
+                cov[(k, k)] = floor * 1e16;
+            }
         }
         let whiten = cov
             .cholesky()
