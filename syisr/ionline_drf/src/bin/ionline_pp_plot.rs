@@ -111,7 +111,7 @@ fn main() -> Result<()> {
         format!("{d0} to {d1}")
     };
     let mut f = Figure::new(IntendedUse::ArticleWide);
-    f.height_mm = 4. * 34. + 22.;
+    f.height_mm = 4. * 40. + 18.;
     let ticks = [
         vec![-2., -1., 0.],
         vec![500., 1500., 2500., 3500.],
@@ -147,7 +147,7 @@ fn main() -> Result<()> {
     let top = edges[ng].min(1000.);
     for (k, (lim, norm, map, label)) in specs.into_iter().enumerate() {
         let scale = f.scale(Scale::new(lim, norm, map)?);
-        let rect = Rect::new(20., 6. + k as f64 * 34., 130., 28.);
+        let rect = Rect::new(20., 6. + k as f64 * 40., 130., 28.);
         let mut panel = Panel::new(
             rect,
             Axes::new(
@@ -181,12 +181,7 @@ fn main() -> Result<()> {
                 .collect();
             ax.xticks = ticks;
             ax.xminor_ticks = vec![];
-            // Only the bottom panel carries tick labels; upper panels share them.
-            ax.xticklabels = Some(if k == 3 {
-                labels
-            } else {
-                vec![String::new(); ax.xticks.len()]
-            });
+            ax.xticklabels = Some(labels);
         }
         let clipped: Vec<f64> = fields[k]
             .iter()
@@ -206,7 +201,7 @@ fn main() -> Result<()> {
         )?));
         f.panels.push(panel);
         let mut bar = Colorbar::new(
-            Rect::new(154., 6. + k as f64 * 34., 2.5, 28.),
+            Rect::new(154., 6. + k as f64 * 40., 2.5, 28.),
             scale,
             label,
             ticks[k].clone(),
