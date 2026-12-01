@@ -274,130 +274,142 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str) -> Result<()> {
     let hours: Vec<f64> = t.iter().map(|x| (x - t0) / 3600.).collect();
     let hmax = hours.iter().cloned().fold(0., f64::max).ceil();
     let hmin = hours.iter().cloned().fold(f64::INFINITY, f64::min).floor();
-    let ymax = tsys
-        .iter()
-        .cloned()
-        .fold(0., f64::max)
-        .max(fn_.trx + sky_range.1)
-        * 1.08;
-    let mut figure = ArticleLayout::new(177., 10.)?.figure(1., 72.)?;
-    let ids = figure.grid(1, 2)?;
-    // Lines break across recording gaps longer than five minutes.
-    let segments = |y: &[f64]| -> Vec<Vec<[f64; 2]>> {
-        let mut out: Vec<Vec<[f64; 2]>> = vec![vec![]];
-        for i in 0..t.len() {
-            if i > 0 && t[i] - t[i - 1] > 300. {
-                out.push(vec![]);
-            }
-            out.last_mut().unwrap().push([hours[i], y[i]]);
-        }
-        out
-    };
-    let date = chrono::DateTime::from_timestamp(t0 as i64, 0)
-        .context("date")?
-        .format("%Y-%m-%d")
-        .to_string();
-    {
-        let pa = &mut figure.panels[ids[0]];
-        pa.axes = Some(Axes::new(
-            [hmin, hmax],
-            [0., ymax],
-            format!(r"$\text{{UTC hours from {date}}}$"),
-            r"$T\;[\mathrm{K}]$",
-        ));
-        let model_sys: Vec<f64> = tsky.iter().map(|k| fn_.trx + k).collect();
-        let curves: [(&[f64], &str); 3] = [
-            (&tsys, r"$P/g$"),
-            (&model_sys, r"$T_\mathrm{rx}+T_\mathrm{sky}$"),
-            (&tsky, r"$T_\mathrm{sky}$ (GSM2016)"),
-        ];
-        for (i, (y, label)) in curves.iter().enumerate() {
-            let segs = segments(y);
-            for (j, s) in segs.into_iter().enumerate() {
-                if s.is_empty() {
-                    continue;
-                }
-                let line = Line::series(s, i);
-                if j == 0 {
-                    let key = line.legend(*label);
-                    match &mut pa.legend {
-                        Some(l) => l.entries.push(key),
-                        None => pa.legend = Some(Legend::new(vec![key])),
-                    }
-                }
-                pa.push(Layer::Line(line));
-            }
-        }
-    }
-    {
-        let xmax = tsky.iter().cloned().fold(0., f64::max) * 1.05;
-        // Plotted in 10^3 ADU^2.
-        let kp: Vec<f64> = p.iter().map(|v| v / 1e3).collect();
-        let pmax = kp.iter().cloned().fold(0., f64::max);
-        let pmin = kp
+    // `head`: panel a top headroom factor; `foot`: extra panel b bottom margin
+    // (fraction of its range), both widened only if the legends find no room.
+    let render = |head: f64, foot: f64| -> Result<()> {
+        let ymax = tsys
             .iter()
             .cloned()
-            .fold(f64::INFINITY, f64::min)
-            .min(fn_.a / 1e3);
-        let pmax = pmax + 0.45 * (pmax - pmin);
-        let pb = &mut figure.panels[ids[1]];
-        pb.axes = Some(Axes::new(
-            [0., xmax],
-            [pmin - 0.05 * (pmax - pmin), pmax],
-            r"$T_\mathrm{sky}\;[\mathrm{K}]$",
-            r"$P\;[10^3\,\mathrm{ADU^2}]$",
-        ));
-        let day: Vec<[f64; 2]> = (0..t.len())
-            .filter(|&i| sun[i] >= -18.)
-            .map(|i| [tsky[i], kp[i]])
-            .collect();
-        let nightp: Vec<[f64; 2]> = night.iter().map(|&i| [tsky[i], kp[i]]).collect();
-        let mut groups = vec![MarkerGroup {
-            label: "night",
-            points: &nightp,
-            style: MarkerStyle {
-                shape: MarkerShape::Circle,
-                size_pt: 2.2,
-                color: color(0),
-            },
-        }];
-        if !day.is_empty() {
-            groups.push(MarkerGroup {
-                label: "day",
-                points: &day,
+            .fold(0., f64::max)
+            .max(fn_.trx + sky_range.1)
+            * head;
+        let mut figure = ArticleLayout::new(177., 10.)?.figure(1., 72.)?;
+        let ids = figure.grid(1, 2)?;
+        // Lines break across recording gaps longer than five minutes.
+        let segments = |y: &[f64]| -> Vec<Vec<[f64; 2]>> {
+            let mut out: Vec<Vec<[f64; 2]>> = vec![vec![]];
+            for i in 0..t.len() {
+                if i > 0 && t[i] - t[i - 1] > 300. {
+                    out.push(vec![]);
+                }
+                out.last_mut().unwrap().push([hours[i], y[i]]);
+            }
+            out
+        };
+        let date = chrono::DateTime::from_timestamp(t0 as i64, 0)
+            .context("date")?
+            .format("%Y-%m-%d")
+            .to_string();
+        {
+            let pa = &mut figure.panels[ids[0]];
+            pa.axes = Some(Axes::new(
+                [hmin, hmax],
+                [0., ymax],
+                format!(r"$\text{{UTC hours from {date}}}$"),
+                r"$T\;[\mathrm{K}]$",
+            ));
+            let model_sys: Vec<f64> = tsky.iter().map(|k| fn_.trx + k).collect();
+            let curves: [(&[f64], &str); 3] = [
+                (&tsys, r"$P/g$"),
+                (&model_sys, r"$T_\mathrm{rx}+T_\mathrm{sky}$"),
+                (&tsky, r"$T_\mathrm{sky}$ (GSM2016)"),
+            ];
+            for (i, (y, label)) in curves.iter().enumerate() {
+                let segs = segments(y);
+                for (j, s) in segs.into_iter().enumerate() {
+                    if s.is_empty() {
+                        continue;
+                    }
+                    let line = Line::series(s, i);
+                    if j == 0 {
+                        let key = line.legend(*label);
+                        match &mut pa.legend {
+                            Some(l) => l.entries.push(key),
+                            None => pa.legend = Some(Legend::new(vec![key])),
+                        }
+                    }
+                    pa.push(Layer::Line(line));
+                }
+            }
+        }
+        {
+            let xmax = tsky.iter().cloned().fold(0., f64::max) * 1.05;
+            // Plotted in 10^3 ADU^2.
+            let kp: Vec<f64> = p.iter().map(|v| v / 1e3).collect();
+            let pmax = kp.iter().cloned().fold(0., f64::max);
+            let pmin = kp
+                .iter()
+                .cloned()
+                .fold(f64::INFINITY, f64::min)
+                .min(fn_.a / 1e3);
+            let pmax = pmax + 0.45 * (pmax - pmin);
+            let pb = &mut figure.panels[ids[1]];
+            pb.axes = Some(Axes::new(
+                [0., xmax],
+                [pmin - (0.05 + foot) * (pmax - pmin), pmax],
+                r"$T_\mathrm{sky}\;[\mathrm{K}]$",
+                r"$P\;[10^3\,\mathrm{ADU^2}]$",
+            ));
+            let day: Vec<[f64; 2]> = (0..t.len())
+                .filter(|&i| sun[i] >= -18.)
+                .map(|i| [tsky[i], kp[i]])
+                .collect();
+            let nightp: Vec<[f64; 2]> = night.iter().map(|&i| [tsky[i], kp[i]]).collect();
+            let mut groups = vec![MarkerGroup {
+                label: "night",
+                points: &nightp,
                 style: MarkerStyle {
-                    shape: MarkerShape::Triangle,
+                    shape: MarkerShape::Circle,
                     size_pt: 2.2,
-                    color: color(1),
+                    color: color(0),
                 },
-            });
+            }];
+            if !day.is_empty() {
+                groups.push(MarkerGroup {
+                    label: "day",
+                    points: &day,
+                    style: MarkerStyle {
+                        shape: MarkerShape::Triangle,
+                        size_pt: 2.2,
+                        color: color(1),
+                    },
+                });
+            }
+            let legend = pb.marker_groups(&groups)?;
+            let fitline = Line::series(
+                vec![[0., fn_.a / 1e3], [xmax, (fn_.a + fn_.g * xmax) / 1e3]],
+                4,
+            );
+            let mut legend = legend;
+            legend.entries.push(fitline.legend("fit"));
+            pb.push(Layer::Line(fitline));
+            pb.legend = Some(legend);
         }
-        let legend = pb.marker_groups(&groups)?;
-        let fitline = Line::series(
-            vec![[0., fn_.a / 1e3], [xmax, (fn_.a + fn_.g * xmax) / 1e3]],
-            4,
-        );
-        let mut legend = legend;
-        legend.entries.push(fitline.legend("fit"));
-        pb.push(Layer::Line(fitline));
-        pb.legend = Some(legend);
-    }
-    for (k, &i) in ids.iter().enumerate() {
-        if let Some(l) = figure.panels[i].legend.as_mut() {
-            // Scatter rises to the upper right; its lower right stays empty.
-            l.position = if k == 0 {
-                LegendPosition::UpperLeft
-            } else {
-                LegendPosition::LowerRight
-            };
+        for (k, &i) in ids.iter().enumerate() {
+            if let Some(l) = figure.panels[i].legend.as_mut() {
+                // Scatter rises to the upper right; its lower right stays empty.
+                l.position = if k == 0 {
+                    LegendPosition::UpperLeft
+                } else {
+                    LegendPosition::LowerRight
+                };
+            }
+        }
+        figure.labels.push(Label::new(r"$a)$", 12., 4.));
+        figure.labels.push(Label::new(r"$b)$", 100., 4.));
+        for ext in ["png", "svg"] {
+            figure.save(format!("{fig}.{ext}"))?;
+        }
+        Ok(())
+    };
+    let mut last = None;
+    for (head, foot) in [(1.08, 0.), (1.6, 0.4), (2.0, 0.6), (2.4, 0.8)] {
+        match render(head, foot) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
         }
     }
-    figure.labels.push(Label::new(r"$a)$", 12., 4.));
-    figure.labels.push(Label::new(r"$b)$", 100., 4.));
-    for ext in ["png", "svg"] {
-        figure.save(format!("{fig}.{ext}"))?;
-    }
-    Ok(())
+    Err(last.unwrap())
 }
 
 struct RawFile {
@@ -507,15 +519,17 @@ fn raw_series(out: &str, tail: usize, files: &[String]) -> Result<()> {
         .collect::<Result<_>>()?;
     let first = parts[0].first.clone();
     for (p, f) in parts.iter().zip(files) {
-        ensure!(p.first.layout_key() == first.layout_key(), "{f}: layout differs");
+        ensure!(
+            p.first.layout_key() == first.layout_key(),
+            "{f}: layout differs"
+        );
         println!(
             "{f}: {} frames, stride {} B, skipped {} B",
             p.frames, p.stride, p.skipped_bytes
         );
     }
     let npairs = (parts[0].stride - raw::HEADER_BYTES) / 8;
-    let mut by_min: std::collections::BTreeMap<i64, Vec<(f64, f64, f64, f64)>> =
-        Default::default();
+    let mut by_min: std::collections::BTreeMap<i64, Vec<(f64, f64, f64, f64)>> = Default::default();
     let mut spec_min: std::collections::BTreeMap<i64, Vec<f32>> = Default::default();
     let mut prof: std::collections::BTreeMap<i64, (Vec<f64>, u64)> = Default::default();
     for p in parts {
@@ -586,7 +600,11 @@ fn raw_series(out: &str, tail: usize, files: &[String]) -> Result<()> {
         .write_raw(&spectrum)?;
     let freq: Vec<f64> = (0..tail)
         .map(|k| {
-            let k = if k < tail.div_ceil(2) { k as f64 } else { k as f64 - tail as f64 };
+            let k = if k < tail.div_ceil(2) {
+                k as f64
+            } else {
+                k as f64 - tail as f64
+            };
             k * first.sample_rate_hz as f64 / tail as f64
         })
         .collect();
