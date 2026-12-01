@@ -1,11 +1,11 @@
-//! glibc 2.17 compatibility for the Sanya cluster nodes.
-//!
-//! Recent Rust std imports the weak, versioned `__cxa_thread_atexit_impl@GLIBC_2.18`
-//! for thread-local destructors; the glibc 2.17 loader rejects the binary for
-//! that version requirement alone. Defining the symbol in the executable resolves
-//! the reference at static link time. Destructors run at thread exit through a
-//! pthread key, as in glibc's own fallback; main-thread destructors at process
-//! exit are not run (std makes no guarantee for them either).
+// glibc 2.17 compatibility for the Sanya cluster nodes.
+//
+// Recent Rust std imports the weak, versioned `__cxa_thread_atexit_impl@GLIBC_2.18`
+// for thread-local destructors; the glibc 2.17 loader rejects the binary for
+// that version requirement alone. Defining the symbol in the executable resolves
+// the reference at static link time. Destructors run at thread exit through a
+// pthread key, as in glibc's own fallback; main-thread destructors at process
+// exit are not run (std makes no guarantee for them either).
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod shim {
     use std::sync::Once;
