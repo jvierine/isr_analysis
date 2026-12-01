@@ -21,9 +21,11 @@ mkdir -p "$out/logs" "$out/bin"
 rm -f "$out/FAILED"
 trap 'date -u >"$out/FAILED"' ERR
 cd "$src"
+# Node-local target directory: concurrent jobs must not share build products.
+export CARGO_TARGET_DIR=/tmp/ionline-drf-target-$SLURM_JOB_ID
 CARGO_BUILD_JOBS=16 cargo build --release --locked --bin ionline_drf >"$out/logs/build.log" 2>&1
 CARGO_BUILD_JOBS=16 cargo test --release --locked --lib >"$out/logs/tests.log" 2>&1
-cp target/release/ionline_drf "$out/bin/ionline_drf"
+cp "$CARGO_TARGET_DIR/release/ionline_drf" "$out/bin/ionline_drf"
 sha256sum "$out/bin/ionline_drf" >"$out/binary-sha256.txt"
 export SOURCE_GIT_COMMIT=$(git rev-parse HEAD)
 if [ ! -f "$out/processing.h5" ]; then
