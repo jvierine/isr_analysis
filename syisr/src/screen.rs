@@ -27,6 +27,17 @@ pub fn screen(
     codes: &[Vec<f64>],
     stride: usize,
 ) -> (Vec<u8>, Summary) {
+    screen_with(x, np, n, codes, stride, 1e-5)
+}
+/// As `screen`, for half-baud samples spaced `sample_period_s` apart.
+pub fn screen_with(
+    x: &[C32],
+    np: usize,
+    n: usize,
+    codes: &[Vec<f64>],
+    stride: usize,
+    sample_period_s: f64,
+) -> (Vec<u8>, Summary) {
     let mut mask = vec![0u8; np * n];
     let nb = n / 8;
     let mut power = vec![0f64; np * nb];
@@ -77,7 +88,10 @@ pub fn screen(
             let freq = f as f64 * df;
             let mut t = vec![C32::default(); nf];
             for k in 0..64 {
-                let a = C::from_polar(c[k / 2], std::f64::consts::TAU * freq * k as f64 * 1e-5);
+                let a = C::from_polar(
+                    c[k / 2],
+                    std::f64::consts::TAU * freq * k as f64 * sample_period_s,
+                );
                 t[k] = C32::new(a.re as f32, a.im as f32);
             }
             fft.process(&mut t);

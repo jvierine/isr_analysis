@@ -583,6 +583,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rdigital_rf"
+version = "0.1.0"
+source = "git+https://github.com/jvierine/rdigital_rf?rev=3aa6d63#3aa6d63812f9762837472fb1eca9914f0746db22"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "hdf5-metno",
+ "libc",
+ "ndarray",
+ "num-complex",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -743,10 +756,12 @@ dependencies = [
  "chrono",
  "errorfunctions",
  "hdf5-metno",
+ "libc",
  "libm",
  "nalgebra",
  "num-complex",
  "rayon",
+ "rdigital_rf",
  "rustfft",
  "serde",
  "serde_json",

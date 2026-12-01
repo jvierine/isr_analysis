@@ -17,9 +17,13 @@ pub struct GateBin {
 /// An explicitly assumed scale-height-inspired averaging width, not a measured
 /// atmospheric scale height. It is continuous at400km and150km at2000km.
 pub fn target_width(z: f64, elevation: f64) -> f64 {
+    target_width_native(z, elevation, NATIVE_RANGE_KM)
+}
+/// As `target_width`, for a native baud cell of `native_range_km` slant range.
+pub fn target_width_native(z: f64, elevation: f64, native_range_km: f64) -> f64 {
     let r = range(400., elevation);
-    let native = altitude(r + NATIVE_RANGE_KM / 2., elevation)
-        - altitude(r - NATIVE_RANGE_KM / 2., elevation);
+    let native = altitude(r + native_range_km / 2., elevation)
+        - altitude(r - native_range_km / 2., elevation);
     if z <= 400. {
         return native;
     }
@@ -28,17 +32,24 @@ pub fn target_width(z: f64, elevation: f64) -> f64 {
     native * (1. + (q2 - 1.) * t) * ((6371. + z) / 6771.).powi(2)
 }
 pub fn build(elevation: f64, top: f64) -> Vec<GateBin> {
-    let ranges: Vec<_> = (0..635)
-        .map(|i| 667e-6 * 149896.229 + i as f64 * NATIVE_RANGE_KM)
-        .collect();
+    build_layout(elevation, top, 667e-6, 1e-5, 635)
+}
+/// Gate geometry for two samples per baud: native cell `i` starts at sample
+/// `2i`, which is `first_sample_delay_s` after transmission; one baud cell is
+/// c * sample_period_s of slant range (2.998 km for 20 us bauds).
+pub fn build_layout(
+    elevation: f64,
+    top: f64,
+    first_sample_delay_s: f64,
+    sample_period_s: f64,
+    cells: usize,
+) -> Vec<GateBin> {
+    let native_km = 299792.458 * sample_period_s;
+    let start = first_sample_delay_s * 149896.229;
+    let ranges: Vec<_> = (0..cells).map(|i| start + i as f64 * native_km).collect();
     let z: Vec<_> = ranges.iter().map(|r| altitude(*r, elevation)).collect();
-    let edges: Vec<_> = (0..=635)
-        .map(|i| {
-            altitude(
-                667e-6 * 149896.229 + (i as f64 - 0.5) * NATIVE_RANGE_KM,
-                elevation,
-            )
-        })
+    let edges: Vec<_> = (0..=cells)
+        .map(|i| altitude(start + (i as f64 - 0.5) * native_km, elevation))
         .collect();
     let first = z.partition_point(|h| *h < 100.);
     let end = z.partition_point(|h| *h <= top);
@@ -51,7 +62,8 @@ pub fn build(elevation: f64, top: f64) -> Vec<GateBin> {
                 let center = (z[i] + z[(i + count - 1).min(end - 1)]) / 2.;
                 let native = edges[(i + count).min(end)] - edges[i];
                 let per = native / count as f64;
-                count = ((target_width(center, elevation) / per).round() as usize)
+                count = ((target_width_native(center, elevation, native_km) / per).round()
+                    as usize)
                     .max(1)
                     .min(end - i);
             }
@@ -119,8 +131,14 @@ mod tests {
 
 /// Explicit campaign extent; retained in every decoded product through gate edges.
 pub fn maximum_altitude_km() -> f64 {
-    let z = std::env::var("SYISR_MAX_ALTITUDE_KM").ok().map(|s|s.parse::<f64>().expect("numeric maximum altitude")).unwrap_or(1000.);
-    assert!((1000.0..=1300.0).contains(&z), "supported fit extent is 1000 to 1300 km");
+    let z = std::env::var("SYISR_MAX_ALTITUDE_KM")
+        .ok()
+        .map(|s| s.parse::<f64>().expect("numeric maximum altitude"))
+        .unwrap_or(1000.);
+    assert!(
+        (1000.0..=1300.0).contains(&z),
+        "supported fit extent is 1000 to 1300 km"
+    );
     z
 }
 
@@ -128,13 +146,19 @@ pub fn maximum_altitude_km() -> f64 {
 mod extent_tests {
     #[test]
     fn extended_grid_keeps_native_bottom_and_reaches_1300() {
-        for el in [45.,60.,75.,90.] {
-            let old=super::build(el,1000.);let new=super::build(el,1300.);
-            assert!(new.last().unwrap().upper_altitude_km>1295.);
-            for (a,b) in old.iter().zip(&new).take_while(|(a,_)|a.altitude_km<900.) {
-                assert_eq!(a.native_cells,b.native_cells);assert_eq!(a.weights,b.weights);
+        for el in [45., 60., 75., 90.] {
+            let old = super::build(el, 1000.);
+            let new = super::build(el, 1300.);
+            assert!(new.last().unwrap().upper_altitude_km > 1295.);
+            for (a, b) in old
+                .iter()
+                .zip(&new)
+                .take_while(|(a, _)| a.altitude_km < 900.)
+            {
+                assert_eq!(a.native_cells, b.native_cells);
+                assert_eq!(a.weights, b.weights);
             }
-            assert!(new.iter().flat_map(|g|&g.native_cells).all(|i|*i<635));
+            assert!(new.iter().flat_map(|g| &g.native_cells).all(|i| *i < 635));
         }
     }
 }

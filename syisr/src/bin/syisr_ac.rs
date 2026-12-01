@@ -1,3 +1,4 @@
+include!("../glibc217.rs");
 use anyhow::{ensure, Result};
 use rayon::prelude::*;
 use std::{
@@ -253,6 +254,36 @@ fn main() -> Result<()> {
                 root.join(format!("MPI_RANK_{rank:03}_COMPLETE")),
                 format!("{size} ranks\n"),
             )?;
+        }
+        "decode-drf" => {
+            ensure!(
+                (6..=7).contains(&a.len()),
+                "decode-drf DRF_ROOT START_UNIX END_UNIX OUT.h5 PHASE_TABLE [all]"
+            );
+            let codes = decode::phase(Path::new(&a[6]))?;
+            let (layout, runs) =
+                syisr_ac::drf_input::read(Path::new(&a[2]), a[3].parse()?, a[4].parse()?)?;
+            println!("layout {layout:?}; {} consistent runs", runs.len());
+            let out = Path::new(&a[5]);
+            let run = runs
+                .into_iter()
+                .max_by_key(|r| r.frames.len())
+                .ok_or_else(|| anyhow::anyhow!("no runs"))?;
+            println!(
+                "decoding {} pulses from {:.3} to {:.3} UTC unix s, az {:.2} el {:.2}",
+                run.frames.len(),
+                run.dwell.start,
+                run.dwell.end,
+                run.dwell.az,
+                run.dwell.el
+            );
+            let p = decode::decode_frames(&run.dwell, run.frames, &layout, &codes, out, false)?;
+            println!(
+                "{} cycles, {} gates, masked fraction {:.4}",
+                p.cycles,
+                p.heights.len(),
+                p.mask_summary.masked as f64 / p.mask_summary.total as f64
+            );
         }
         "status" => {
             let root = Path::new(&a[2]);
