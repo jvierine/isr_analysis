@@ -287,7 +287,7 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str) -> Result<()> {
         pa.axes = Some(Axes::new(
             [hmin, hmax],
             [0., ymax],
-            format!(r"$\mathrm{{UTC\ hours\ from\ {date}}}$"),
+            format!(r"$\text{{UTC hours from {date}}}$"),
             r"$T\;[\mathrm{K}]$",
         ));
         let model_sys: Vec<f64> = tsky.iter().map(|k| fn_.trx + k).collect();
@@ -316,20 +316,27 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str) -> Result<()> {
     }
     {
         let xmax = tsky.iter().cloned().fold(0., f64::max) * 1.05;
-        let pmax = p.iter().cloned().fold(0., f64::max) * 1.05;
-        let pmin = p.iter().cloned().fold(f64::INFINITY, f64::min) * 0.95;
+        // Plotted in 10^3 ADU^2.
+        let kp: Vec<f64> = p.iter().map(|v| v / 1e3).collect();
+        let pmax = kp.iter().cloned().fold(0., f64::max);
+        let pmin = kp
+            .iter()
+            .cloned()
+            .fold(f64::INFINITY, f64::min)
+            .min(fn_.a / 1e3);
+        let pmax = pmax + 0.45 * (pmax - pmin);
         let pb = &mut figure.panels[ids[1]];
         pb.axes = Some(Axes::new(
             [0., xmax],
-            [pmin.min(fn_.a), pmax],
+            [pmin - 0.05 * (pmax - pmin), pmax],
             r"$T_\mathrm{sky}\;[\mathrm{K}]$",
-            r"$P\;[\mathrm{ADU^2}]$",
+            r"$P\;[10^3\,\mathrm{ADU^2}]$",
         ));
         let day: Vec<[f64; 2]> = (0..t.len())
             .filter(|&i| sun[i] >= -18.)
-            .map(|i| [tsky[i], p[i]])
+            .map(|i| [tsky[i], kp[i]])
             .collect();
-        let nightp: Vec<[f64; 2]> = night.iter().map(|&i| [tsky[i], p[i]]).collect();
+        let nightp: Vec<[f64; 2]> = night.iter().map(|&i| [tsky[i], kp[i]]).collect();
         let mut groups = vec![MarkerGroup {
             label: "night",
             points: &nightp,
@@ -341,7 +348,7 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str) -> Result<()> {
         }];
         if !day.is_empty() {
             groups.push(MarkerGroup {
-                label: "Sun above -18 deg",
+                label: "day",
                 points: &day,
                 style: MarkerStyle {
                     shape: MarkerShape::Triangle,
@@ -351,11 +358,24 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str) -> Result<()> {
             });
         }
         let legend = pb.marker_groups(&groups)?;
-        let fitline = Line::series(vec![[0., fn_.a], [xmax, fn_.a + fn_.g * xmax]], 4);
+        let fitline = Line::series(
+            vec![[0., fn_.a / 1e3], [xmax, (fn_.a + fn_.g * xmax) / 1e3]],
+            4,
+        );
         let mut legend = legend;
-        legend.entries.push(fitline.legend("night fit"));
+        legend.entries.push(fitline.legend("fit"));
         pb.push(Layer::Line(fitline));
         pb.legend = Some(legend);
+    }
+    for (k, &i) in ids.iter().enumerate() {
+        if let Some(l) = figure.panels[i].legend.as_mut() {
+            // Scatter rises to the upper right; its lower right stays empty.
+            l.position = if k == 0 {
+                LegendPosition::UpperLeft
+            } else {
+                LegendPosition::LowerRight
+            };
+        }
     }
     figure.labels.push(Label::new(r"$a)$", 12., 4.));
     figure.labels.push(Label::new(r"$b)$", 100., 4.));
