@@ -113,12 +113,14 @@ fn main() -> Result<()> {
         Normalization::Linear,
         ColorMap::storm(),
     )?);
-    // Hour ticks every 3 h; for spans over two days, day ticks (every 2, 5 or 7 days).
+    // Hour ticks (3 or 6 h) up to three days; beyond, day ticks (1, 5 or 7 days).
     let span = xe[nt] - xe[0];
-    let every = if span <= 48. {
+    let every = if span <= 36. {
         3
-    } else if span <= 24. * 12. {
-        48
+    } else if span <= 72. {
+        6
+    } else if span <= 24. * 10. {
+        24
     } else if span <= 24. * 40. {
         24 * 5
     } else {
