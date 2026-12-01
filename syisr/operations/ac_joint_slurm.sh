@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: sbatch ac_joint_slurm.sh INPUT_ROOT OUT_ROOT BOOTSTRAPS
+# Usage: sbatch ac_joint_slurm.sh INPUT_ROOT OUT_ROOT BOOTSTRAPS [JOB_ID]
 # Joint full-profile inversion (syisr_joint) of every job in INPUT_ROOT, which
 # must hold campaign.h5, decoded/, gated fits/ and m32-reference.bc. Ranks are
 # Slurm tasks (two Rayon threads each); finished jobs are skipped on restart.
@@ -15,6 +15,7 @@ set -euo pipefail
 input=${1:?input root}
 out=${2:?output root}
 boot=${3:?bootstrap draws (0 or >= 32)}
+job=${4:-all}
 src=${SLURM_SUBMIT_DIR:?submit from the workspace directory}
 export PATH=$HOME/.cargo/bin:$PATH LC_ALL=C LANG=C
 export HDF5_DIR=${HDF5_DIR:-$CONDA_ROOT}
@@ -32,5 +33,5 @@ fi
 ln -sfn "$input/campaign.h5" "$out/campaign.h5"
 ln -sfn joint-fits "$out/fits"
 "${SRUN:-srun}" bash -c 'export OMPI_COMM_WORLD_RANK=$SLURM_PROCID OMPI_COMM_WORLD_SIZE=$SLURM_NTASKS; exec "$0" "$@"' \
-  "$out/bin/syisr_joint" "$input" all "$boot" "$out" >"$out/logs/joint.log" 2>&1
-touch "$out/COMPLETE"
+  "$out/bin/syisr_joint" "$input" "$job" "$boot" "$out" >"$out/logs/joint.log" 2>&1
+[ "$job" = all ] && touch "$out/COMPLETE"
