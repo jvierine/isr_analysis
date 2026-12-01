@@ -1,5 +1,14 @@
 //! ionline_noise series OUT_ROOT NOISE.h5
 //! ionline_noise fit NOISE.h5 SKY.h5 OUT.h5 FIGURE_PREFIX
+//! ionline_noise raw NOISE.h5 TAIL_SAMPLES RAW_FILE...
+//!
+//! `raw`: the same per-minute estimator applied directly to a narrowband SYISR
+//! raw recording (e.g. the standard 100 kHz receiver): per pulse,
+//! median(|x|^2)/ln 2 over the last TAIL_SAMPLES declared samples of the
+//! receive window, then the median over pulses in each UTC minute. Frames are
+//! located by header sentinels, so truncated frames are skipped rather than
+//! misaligning the rest of the file. A per-minute mean power profile over the
+//! whole receive window is stored for checking where the echo ends.
 //!
 //! `series`: per 60 s unit, robust far-range noise power of the 200 kHz
 //! ion-line channel. Each pulse's estimate is median(|y|^2)/ln 2 over the last
@@ -16,6 +25,7 @@ include!("../glibc217.rs");
 use anyhow::{ensure, Context, Result};
 use rustplotlib::*;
 use std::path::PathBuf;
+use syisr_ionline_drf::raw;
 
 fn read_f64(f: &hdf5::File, n: &str) -> Result<Vec<f64>> {
     Ok(f.dataset(n)?.read_raw::<f64>()?)
@@ -385,13 +395,179 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str) -> Result<()> {
     Ok(())
 }
 
+struct RawFile {
+    /// (UTC minute, pulse time [s], per-pulse tail estimate, tail mean power)
+    pulses: Vec<(i64, f64, f64, f64)>,
+    /// UTC minute -> (sum of |x|^2 per sample, pulses)
+    profiles: std::collections::BTreeMap<i64, (Vec<f64>, u64)>,
+    first: raw::Header,
+    stride: usize,
+    skipped_bytes: usize,
+    frames: usize,
+}
+
+fn valid_header(b: &[u8], o: usize) -> Option<raw::Header> {
+    if o + raw::HEADER_BYTES > b.len() {
+        return None;
+    }
+    raw::Header::parse(&b[o..o + raw::HEADER_BYTES]).ok()
+}
+
+fn raw_file(path: &std::path::Path, tail: usize) -> Result<RawFile> {
+    let b = std::fs::read(path)?;
+    let first = valid_header(&b, 0).context("first header")?;
+    let ns = first.samples;
+    ensure!(tail <= ns, "tail longer than receive window");
+    // Stored pairs per frame may exceed the declared count (2023-09-02: +1).
+    let stride = (0..=8)
+        .map(|e| raw::HEADER_BYTES + 8 * (ns + e))
+        .find(|&s| valid_header(&b, s).is_some())
+        .context("no stride")?;
+    let npairs = (stride - raw::HEADER_BYTES) / 8;
+    let mut out = RawFile {
+        pulses: vec![],
+        profiles: Default::default(),
+        first: first.clone(),
+        stride,
+        skipped_bytes: 0,
+        frames: 0,
+    };
+    let mut o = 0usize;
+    let mut pw = vec![0f64; npairs];
+    let mut tailp = vec![0f64; tail];
+    while let Some(h) = valid_header(&b, o) {
+        let next = o + stride;
+        let complete = next == b.len() || (next < b.len() && valid_header(&b, next).is_some());
+        if complete && h.layout_key() == first.layout_key() {
+            let pay = &b[o + raw::HEADER_BYTES..next];
+            for (k, p) in pw.iter_mut().enumerate() {
+                let q = i32::from_le_bytes(pay[8 * k..8 * k + 4].try_into().unwrap()) as f64;
+                let i = i32::from_le_bytes(pay[8 * k + 4..8 * k + 8].try_into().unwrap()) as f64;
+                *p = i * i + q * q;
+            }
+            tailp.copy_from_slice(&pw[ns - tail..ns]);
+            let mean = tailp.iter().sum::<f64>() / tail as f64;
+            let est = median(&mut tailp) / std::f64::consts::LN_2;
+            let ts = h.utc_ticks as f64 / raw::TICKS_PER_SECOND as f64;
+            let minute = h.utc_ticks.div_euclid(60 * raw::TICKS_PER_SECOND);
+            out.pulses.push((minute, ts, est, mean));
+            let e = out
+                .profiles
+                .entry(minute)
+                .or_insert_with(|| (vec![0.; npairs], 0));
+            for (a, p) in e.0.iter_mut().zip(&pw) {
+                *a += p;
+            }
+            e.1 += 1;
+            out.frames += 1;
+            o = next;
+            continue;
+        }
+        // Truncated or foreign frame: resynchronise on the next valid header.
+        let mut s = o + 4;
+        while s + raw::HEADER_BYTES <= b.len() && valid_header(&b, s).is_none() {
+            s += 4;
+        }
+        out.skipped_bytes += s - o;
+        o = s;
+    }
+    out.skipped_bytes += b.len() - o.min(b.len());
+    Ok(out)
+}
+
+fn raw_series(out: &str, tail: usize, files: &[String]) -> Result<()> {
+    use rayon::prelude::*;
+    let parts: Vec<RawFile> = files
+        .par_iter()
+        .map(|f| raw_file(std::path::Path::new(f), tail).with_context(|| f.clone()))
+        .collect::<Result<_>>()?;
+    let first = parts[0].first.clone();
+    for (p, f) in parts.iter().zip(files) {
+        ensure!(p.first.layout_key() == first.layout_key(), "{f}: layout differs");
+        println!(
+            "{f}: {} frames, stride {} B, skipped {} B",
+            p.frames, p.stride, p.skipped_bytes
+        );
+    }
+    let npairs = (parts[0].stride - raw::HEADER_BYTES) / 8;
+    let mut by_min: std::collections::BTreeMap<i64, Vec<(f64, f64, f64)>> = Default::default();
+    let mut prof: std::collections::BTreeMap<i64, (Vec<f64>, u64)> = Default::default();
+    for p in parts {
+        for (m, t, e, mean) in p.pulses {
+            by_min.entry(m).or_default().push((t, e, mean));
+        }
+        for (m, (s, n)) in p.profiles {
+            let e = prof.entry(m).or_insert_with(|| (vec![0.; npairs], 0));
+            for (a, b) in e.0.iter_mut().zip(&s) {
+                *a += b;
+            }
+            e.1 += n;
+        }
+    }
+    let per_minute = 60. * 1e6 / first.ipp_us as f64;
+    let (mut t, mut p, mut q1, mut q3, mut mean, mut n, mut profile) =
+        (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
+    for (m, v) in &by_min {
+        if (v.len() as f64) < 0.9 * per_minute {
+            continue; // partial minutes at recording edges and gaps
+        }
+        let mut tt: Vec<f64> = v.iter().map(|x| x.0).collect();
+        let mut e: Vec<f64> = v.iter().map(|x| x.1).collect();
+        let mut mm: Vec<f64> = v.iter().map(|x| x.2).collect();
+        t.push(median(&mut tt));
+        p.push(median(&mut e));
+        q1.push(e[e.len() / 4]);
+        q3.push(e[3 * e.len() / 4]);
+        mean.push(median(&mut mm));
+        n.push(v.len() as f64);
+        let (s, k) = &prof[m];
+        profile.extend(s.iter().map(|x| x / *k as f64));
+    }
+    ensure!(!t.is_empty(), "no complete minutes");
+    let f = hdf5::File::create(out)?;
+    write(&f, "utc_unix_s", &t)?;
+    write(&f, "noise_power_adu2", &p)?;
+    write(&f, "noise_power_q1_adu2", &q1)?;
+    write(&f, "noise_power_q3_adu2", &q3)?;
+    write(&f, "tail_mean_power_median_adu2", &mean)?;
+    write(&f, "pulses", &n)?;
+    f.new_dataset::<f64>()
+        .shape((t.len(), npairs))
+        .create("mean_power_profile_adu2")?
+        .write_raw(&profile)?;
+    let delay: Vec<f64> = (0..npairs)
+        .map(|k| first.gate_front_us as f64 * 1e-6 + k as f64 / first.sample_rate_hz as f64)
+        .collect();
+    write(&f, "profile_delay_s", &delay)?;
+    attr(&f, "azimuth_deg", first.azimuth_deg())?;
+    attr(&f, "elevation_deg", first.elevation_deg())?;
+    attr(&f, "sample_rate_hz", first.sample_rate_hz as f64)?;
+    attr(&f, "ipp_us", first.ipp_us as f64)?;
+    attr(&f, "pulse_width_us", first.pulse_width_us as f64)?;
+    attr(&f, "gate_front_us", first.gate_front_us as f64)?;
+    attr(&f, "declared_samples", first.samples as f64)?;
+    attr(&f, "stored_samples", npairs as f64)?;
+    attr(&f, "tail_samples", tail as f64)?;
+    attr(&f, "tx_frequency_hz", first.tx_frequency_hz)?;
+    text(&f, "estimator", &format!("Raw receiver samples (int32 I, Q), no filtering. Per UTC minute with >= 90% of pulses: median over pulses of median(|x|^2)/ln2 over the last {tail} declared samples of each receive window. ADU^2 of the raw receiver. mean_power_profile_adu2: per-minute mean |x|^2 per stored sample; profile_delay_s: gate front + sample index / sample rate."))?;
+    let mut src = String::new();
+    for f in files {
+        src.push_str(f);
+        src.push('\n');
+    }
+    text(&f, "raw_files", &src)?;
+    println!("{} minutes", t.len());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     match a.get(1).map(String::as_str) {
         Some("series") if a.len() == 4 => series(&PathBuf::from(&a[2]), &a[3]),
         Some("fit") if a.len() == 6 => fit(&a[2], &a[3], &a[4], &a[5]),
+        Some("raw") if a.len() >= 5 => raw_series(&a[2], a[3].parse()?, &a[4..]),
         _ => anyhow::bail!(
-            "ionline_noise series OUT_ROOT NOISE.h5 | fit NOISE.h5 SKY.h5 OUT.h5 FIGURE_PREFIX"
+            "ionline_noise series OUT_ROOT NOISE.h5 | fit NOISE.h5 SKY.h5 OUT.h5 FIGURE_PREFIX | raw NOISE.h5 TAIL_SAMPLES RAW_FILE..."
         ),
     }
 }
