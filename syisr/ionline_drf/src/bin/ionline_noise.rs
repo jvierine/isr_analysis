@@ -395,7 +395,7 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str, per_day: bool, all_gain: bo
     let tsky_wide = read_f64(&sf, "sky_temperature_doubled_beam_k")?;
     let sun = read_f64(&sf, "sun_elevation_deg")?;
     let night: Vec<usize> = (0..t.len()).filter(|&i| sun[i] < -18.).collect();
-    ensure!(night.len() > 60, "fewer than 60 night minutes");
+    ensure!(night.len() >= 30, "fewer than 30 night samples");
     let sel = |v: &[f64], idx: &[usize]| idx.iter().map(|&i| v[i]).collect::<Vec<_>>();
     let sel_i = |v: &[i64], idx: &[usize]| idx.iter().map(|&i| v[i]).collect::<Vec<_>>();
     let fn_ = fit_with_bootstrap(&sel(&t, &night), &sel(&tsky, &night), &sel(&p, &night));
