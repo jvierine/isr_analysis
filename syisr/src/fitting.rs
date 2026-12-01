@@ -60,7 +60,9 @@ fn gram(codes: &[Vec<f64>]) -> Vec<f64> {
 }
 /// Integrated homogeneous coded-response coefficients. Exact sample-cell quadrature
 /// is summed analytically over source delay; all filter cross-lags are retained.
-pub fn kernel(codes: &[Vec<f64>], noise: &[C]) -> Vec<Vec<C>> {
+/// `sample_period_s`: half-baud sample spacing (10 us at 100 kHz, 5 us for the
+/// 200 kHz ion-line Digital RF channel); the response grid is in samples.
+pub fn kernel(codes: &[Vec<f64>], noise: &[C], sample_period_s: f64) -> Vec<Vec<C>> {
     let g = gram(codes);
     let nfreq = 201;
     let mut rho = vec![C::default(); 11];
@@ -131,7 +133,7 @@ pub fn kernel(codes: &[Vec<f64>], noise: &[C]) -> Vec<Vec<C>> {
                                 -std::f64::consts::TAU
                                     * f
                                     * (lag as i32 + k as i32 - 20) as f64
-                                    * 1e-5,
+                                    * sample_period_s,
                             )
                         })
                         .sum()
@@ -235,6 +237,9 @@ impl Rng {
         (-2. * self.next().ln()).sqrt() * (std::f64::consts::TAU * self.next()).cos()
     }
 }
+fn d_is_raw(period: f64) -> bool {
+    period == 1e-5
+}
 fn density(t: &Theory, n: &Node, gain: f64, r: f64) -> f64 {
     let target = gain * n.power_adu2 * r * r;
     let (mut lo, mut hi) = (1e6f64.ln(), 1e14f64.ln());
@@ -273,7 +278,19 @@ pub fn fit(
     );
     let nc: usize = dwells.iter().map(|d| d.cycles).sum();
     ensure!(nc >= 8, "insufficient code cycles");
-    let exposure = dwells.iter().map(|d| d.pulses as f64 * 0.02133).sum();
+    let period = dwells[0].layout.as_ref().map_or(1e-5, |l| l.sample_period_s);
+    ensure!(
+        dwells
+            .iter()
+            .all(|d| d.layout.as_ref().map_or(1e-5, |l| l.sample_period_s) == period),
+        "mixed sample periods"
+    );
+    // 100 kHz campaign: 21.33 ms per pulse. Digital RF runs: span of the run.
+    let exposure = if d_is_raw(period) {
+        dwells.iter().map(|d| d.pulses as f64 * 0.02133).sum()
+    } else {
+        dwells.iter().map(|d| d.dwell.end - d.dwell.start).sum()
+    };
     let masked: usize = dwells.iter().map(|d| d.mask_summary.masked).sum();
     let total: usize = dwells.iter().map(|d| d.mask_summary.total).sum();
     let mut noise = vec![C::default(); NL + 1];
@@ -286,7 +303,7 @@ pub fn fit(
     for v in &mut noise {
         *v /= pulses as f64;
     }
-    let response = kernel(codes, &noise);
+    let response = kernel(codes, &noise, period);
     let mut gates = vec![];
     let mut calibration = vec![];
     let mut gainscatter = vec![];

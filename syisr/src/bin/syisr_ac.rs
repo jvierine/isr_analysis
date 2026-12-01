@@ -18,8 +18,12 @@ fn rank() -> (usize, usize) {
             .and_then(|v| v.parse().ok())
     };
     (
-        get("OMPI_COMM_WORLD_RANK", "PMI_RANK").unwrap_or(0),
-        get("OMPI_COMM_WORLD_SIZE", "PMI_SIZE").unwrap_or(1),
+        get("OMPI_COMM_WORLD_RANK", "PMI_RANK")
+            .or_else(|| get("SLURM_PROCID", "SLURM_PROCID"))
+            .unwrap_or(0),
+        get("OMPI_COMM_WORLD_SIZE", "PMI_SIZE")
+            .or_else(|| get("SLURM_NTASKS", "SLURM_NTASKS"))
+            .unwrap_or(1),
     )
 }
 fn reference(
@@ -254,6 +258,100 @@ fn main() -> Result<()> {
                 root.join(format!("MPI_RANK_{rank:03}_COMPLETE")),
                 format!("{size} ranks\n"),
             )?;
+        }
+        // Decode the Digital RF channel in fixed UTC windows; each consistent
+        // 64-phase run of at least 512 pulses becomes one dwell, id = window*16+run.
+        "decode-drf-campaign" => {
+            ensure!(a.len() == 8, "decode-drf-campaign DRF_ROOT START_UNIX END_UNIX ROOT WINDOW_S PHASE_TABLE");
+            let drf = Path::new(&a[2]);
+            let (t0, t1): (f64, f64) = (a[3].parse()?, a[4].parse()?);
+            let root = Path::new(&a[5]);
+            let window: f64 = a[6].parse()?;
+            let codes = decode::phase(Path::new(&a[7]))?;
+            let (rank, size) = rank();
+            fs::create_dir_all(root.join("decoded"))?;
+            fs::create_dir_all(root.join("decode-failures"))?;
+            let nw = ((t1 - t0) / window).ceil() as usize;
+            for w in (0..nw).filter(|w| w % size == rank) {
+                let done = root.join("decoded").join(format!("window-{w:06}.done"));
+                if done.exists() {
+                    continue;
+                }
+                let ws = t0 + w as f64 * window;
+                let result = (|| -> Result<usize> {
+                    let (layout, mut runs) = syisr_ac::drf_input::read(drf, ws, ws + window)?;
+                    runs.sort_by_key(|r| std::cmp::Reverse(r.frames.len()));
+                    let mut n = 0;
+                    for (k, mut run) in runs.into_iter().take(16).enumerate() {
+                        if run.frames.len() < 512 {
+                            continue;
+                        }
+                        run.dwell.id = w * 16 + k;
+                        let path = root.join("decoded").join(format!("{:06}.h5", run.dwell.id));
+                        if decode::decode_frames(&run.dwell, run.frames, &layout, &codes, &path, false).is_ok() {
+                            n += 1;
+                        }
+                    }
+                    Ok(n)
+                })();
+                match result {
+                    Ok(n) => {
+                        fs::write(&done, format!("{n}\n"))?;
+                        println!("rank {rank} window {w} dwells {n}");
+                    }
+                    Err(e) => {
+                        fs::write(root.join("decode-failures").join(format!("window-{w:06}.txt")), format!("{e:#}\n"))?;
+                        fs::write(&done, "0\n")?;
+                    }
+                }
+            }
+        }
+        // Build campaign.h5 for `fit`: one job per window from its decoded dwells.
+        "assemble-drf" => {
+            ensure!(a.len() == 5, "assemble-drf ROOT DRF_ROOT PHASE_TABLE");
+            let root = Path::new(&a[2]);
+            let mut dwells = vec![];
+            for e in fs::read_dir(root.join("decoded"))? {
+                let p = e?.path();
+                let name = p.file_name().unwrap().to_string_lossy().to_string();
+                if name.len() == 9 && name.ends_with(".h5") {
+                    let d: decode::ProductDwell = campaign::load(&p)?;
+                    dwells.push(d.dwell);
+                }
+            }
+            dwells.sort_by_key(|d| d.id);
+            let mut jobs: Vec<campaign::Job> = vec![];
+            for d in &dwells {
+                let w = d.id / 16;
+                match jobs.last_mut() {
+                    Some(j) if j.id == format!("w{w:06}") => {
+                        j.dwells.push(d.id);
+                        j.start = j.start.min(d.start);
+                        j.end = j.end.max(d.end);
+                    }
+                    _ => jobs.push(campaign::Job {
+                        id: format!("w{w:06}"),
+                        start: d.start,
+                        end: d.end,
+                        az: d.az,
+                        el: d.el,
+                        dwells: vec![d.id],
+                    }),
+                }
+            }
+            let c = Campaign {
+                schema: "syisr-ac-drf-campaign-v1".into(),
+                raw_root: a[3].clone(),
+                phase_table: a[4].clone(),
+                l2: None,
+                dwells,
+                jobs,
+                files: vec![],
+                quarantined: vec![],
+            };
+            campaign::save(&root.join("campaign.h5"), &c)?;
+            fs::write(root.join("DECODE_COMPLETE"), "")?;
+            println!("{} dwells, {} jobs", c.dwells.len(), c.jobs.len());
         }
         "decode-drf" => {
             ensure!(
