@@ -7,6 +7,8 @@
 //! (taps on FIR_INTERVAL_S, aliased at the recording sample rate). Input is an
 //! `ionline_noise raw` product: `tail_spectrum_adu2` is the per-bin median over
 //! pulses / ln 2 of DC-removed tail periodograms. The DC bin is excluded.
+//! Columns are the product's time bins (minutes or beam dwells); each cell
+//! extends to the next bin, so recording gaps are bridged by the previous bin.
 //! Frequency is baseband (receiver centred on the transmitter frequency).
 include!("../glibc217.rs");
 use anyhow::{ensure, Result};
@@ -111,9 +113,20 @@ fn main() -> Result<()> {
         Normalization::Linear,
         ColorMap::storm(),
     )?);
-    let first = (xe[0] / 3.).ceil() as i64 * 3;
+    // Hour ticks every 3 h; for spans over two days, day ticks (every 2, 5 or 7 days).
+    let span = xe[nt] - xe[0];
+    let every = if span <= 48. {
+        3
+    } else if span <= 24. * 12. {
+        48
+    } else if span <= 24. * 40. {
+        24 * 5
+    } else {
+        24 * 7
+    };
+    let first = (xe[0] / every as f64).ceil() as i64 * every;
     let ticks: Vec<f64> = (0..)
-        .map(|i| (first + 3 * i) as f64)
+        .map(|i| (first + every * i) as f64)
         .take_while(|h| *h <= xe[nt])
         .collect();
     let labels: Vec<String> = ticks

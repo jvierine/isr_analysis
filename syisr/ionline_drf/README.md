@@ -57,7 +57,12 @@ For a standard narrowband raw recording (e.g. the 100 kHz receiver),
 `ionline_noise raw`, which replaces `series`. Those raw samples carry a receiver
 DC offset comparable to the noise, so it is removed per pulse; the primary
 estimate is the median over non-DC bins of the per-bin median periodogram,
-which also rejects narrowband spurs.
+which also rejects narrowband spurs. For beam-swinging experiments pass
+`--elevation-raw CODE` (keep one beam; other beams are excluded, never mixed)
+and `--dwell` (one value per contiguous beam dwell instead of per UTC minute);
+files without a readable frame pair are listed in `excluded_files`. For
+month-long series, `ionline_noise fit ... --per-day-gain` adds fits with one
+gain per UTC day and a common T_rx, with a whole-day bootstrap.
 
 The fit is P = g (T_rx + T_sky) on night minutes (Sun below -18 deg). T_rx is
 referred to the antenna with unit sky coupling, so sidelobe and ground pickup,
