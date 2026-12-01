@@ -102,7 +102,7 @@ def topo(t_unix):
     loc = d @ enu.T
     el = np.degrees(np.arcsin(loc[:, 2] / rng))
     az = np.degrees(np.arctan2(loc[:, 0], loc[:, 1])) % 360
-    return rng, az, el, e
+    return rng, az, el, e[:, 0]
 
 
 def beam_offset(az, el, baz, bel):

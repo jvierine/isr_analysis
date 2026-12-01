@@ -17,6 +17,9 @@ use std::io::{Read, Seek, SeekFrom};
 pub const HEADER: usize = 1024;
 const SENTINEL: [u8; 4] = [0x55, 0x55, 0xaa, 0xaa];
 
+/// Offset of the radar header clock (Beijing time) from UTC.
+pub const BEIJING_OFFSET_S: f64 = 8. * 3600.;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Header {
     pub time_unix_s: f64,
@@ -62,7 +65,9 @@ impl Header {
         let samples = u32at(768) as usize;
         ensure!((1..=2_000_000).contains(&samples), "invalid sample count");
         Ok(Self {
-            time_unix_s: time.and_utc().timestamp() as f64 + u16at(18) as f64 * 25e-6,
+            // The header clock is Beijing time (UTC+8): verified against catalogued
+            // satellite transits through both beams on 2025-12-01.
+            time_unix_s: time.and_utc().timestamp() as f64 - BEIJING_OFFSET_S + u16at(18) as f64 * 25e-6,
             sample_rate_hz,
             waveform: b[36] >> 4,
             bandwidth_code: b[37] >> 4,
