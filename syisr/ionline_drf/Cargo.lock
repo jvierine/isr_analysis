@@ -1259,6 +1259,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "hdf5-metno",
+ "libc",
  "num-complex",
  "rayon",
  "rdigital_rf",

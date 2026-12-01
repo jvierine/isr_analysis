@@ -9,6 +9,7 @@ anyhow = "1"
 chrono = "0.4"
 num-complex = "0.4"
 rayon = "1"
+libc = "0.2"
 rustfft = "6.4"
 hdf5 = { package = "hdf5-metno", version = "0.12" }
 rdigital_rf = { git = "https://github.com/jvierine/rdigital_rf", rev = "3aa6d63" }

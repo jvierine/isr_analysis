@@ -1,6 +1,7 @@
 //! ionline_drf catalogue RAW_DIR OUT_ROOT RX_CENTER_HZ PREFIX...
 //! ionline_drf worker RAW_DIR OUT_ROOT           (SLURM_PROCID / SLURM_NTASKS)
 //! ionline_drf status OUT_ROOT
+include!("../glibc217.rs");
 use anyhow::{ensure, Context, Result};
 use std::path::PathBuf;
 use syisr_ionline_drf::convert::{self, Config};
