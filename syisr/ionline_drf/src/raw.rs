@@ -107,7 +107,13 @@ impl Header {
     }
 }
 
-/// Per-file framing established from the first two and the last header.
+/// Header clocks may disagree with the frame cadence by this many 25 us ticks
+/// (established SYISR reader tolerance, 100 us; observed periodic +1 tick jitter).
+pub const CLOCK_TOLERANCE_TICKS: i64 = 4;
+
+/// Per-file framing: stride from the first two headers, and a cadence anchor
+/// (pulse time of frame 0) that is the median of header - j * IPP over sampled
+/// frames, so a jittered first header cannot shift the whole file.
 #[derive(Clone, Debug)]
 pub struct FileLayout {
     pub first: Header,
@@ -115,6 +121,9 @@ pub struct FileLayout {
     /// Stored minus declared complex pairs per frame (may be negative).
     pub extra_complex_samples: i64,
     pub frames: u64,
+    /// Cadence time of frame 0 (25 us UTC ticks).
+    pub anchor_ticks: i64,
+    /// Cadence time of the last frame.
     pub last_ticks: i64,
 }
 
@@ -133,7 +142,9 @@ pub fn read_header_at(f: &mut File, offset: u64) -> Result<(Header, [u8; HEADER_
 }
 
 /// Stride = header + (declared + extra) complex pairs, with extra in -8..=8 chosen
-/// uniquely by the following header's cadence. Endpoint cadence must agree.
+/// uniquely by the following header's cadence. Sampled headers (first three,
+/// 16 evenly spaced, last) must all agree with the anchored cadence within
+/// CLOCK_TOLERANCE_TICKS, otherwise the whole file is excluded.
 /// (2026-11-25 frames store 4 pairs more than declared; 2026-11-21 one fewer.)
 pub fn layout(path: &Path) -> Result<FileLayout> {
     let mut f = File::open(path)?;
@@ -143,6 +154,7 @@ pub fn layout(path: &Path) -> Result<FileLayout> {
         first.ipp_us % 25 == 0,
         "IPP is not a whole number of 25 us ticks"
     );
+    let ipp = first.ipp_ticks();
     let mut matches = Vec::new();
     for extra in -8..=8i64 {
         let stride = HEADER_BYTES as u64 + 8 * (first.samples as i64 + extra) as u64;
@@ -150,7 +162,7 @@ pub fn layout(path: &Path) -> Result<FileLayout> {
             continue;
         }
         if let Ok((h, _)) = read_header_at(&mut f, stride) {
-            if h.utc_ticks - first.utc_ticks == first.ipp_ticks() {
+            if (h.utc_ticks - first.utc_ticks - ipp).abs() <= CLOCK_TOLERANCE_TICKS {
                 matches.push(extra);
             }
         }
@@ -162,13 +174,29 @@ pub fn layout(path: &Path) -> Result<FileLayout> {
     let extra = matches[0];
     let stride = HEADER_BYTES as u64 + 8 * (first.samples as i64 + extra) as u64;
     let frames = size / stride;
-    let (last, _) = read_header_at(&mut f, (frames - 1) * stride)?;
+    let mut sample: Vec<u64> = (0..3.min(frames)).collect();
+    sample.extend((0..16).map(|i| i * (frames - 1) / 15));
+    sample.push(frames - 1);
+    sample.sort();
+    sample.dedup();
+    let mut offsets = Vec::new();
+    for &j in &sample {
+        let (h, _) = read_header_at(&mut f, j * stride)
+            .map_err(|e| anyhow::anyhow!("sampled frame {j}: {e}"))?;
+        offsets.push(h.utc_ticks - j as i64 * ipp);
+    }
+    let mut sorted = offsets.clone();
+    sorted.sort();
+    let anchor = sorted[sorted.len() / 2];
     ensure!(
-        last.utc_ticks - first.utc_ticks == (frames as i64 - 1) * first.ipp_ticks(),
+        offsets
+            .iter()
+            .all(|o| (o - anchor).abs() <= CLOCK_TOLERANCE_TICKS),
         "unstable endpoint clock anchor"
     );
     Ok(FileLayout {
-        last_ticks: last.utc_ticks,
+        anchor_ticks: anchor,
+        last_ticks: anchor + (frames as i64 - 1) * ipp,
         first,
         stride,
         extra_complex_samples: extra,

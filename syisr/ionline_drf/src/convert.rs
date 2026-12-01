@@ -106,7 +106,7 @@ pub fn write_catalogue(entries: &[CatalogueEntry], raw_dir: &Path, out: &Path) -
         str_attr(
             &f,
             "time_convention",
-            "Header clock is Beijing time (UTC+8); ticks are 25 us UTC ticks since 1970-01-01. Endpoint cadence must agree exactly; failing files are excluded, never repaired.",
+            "Header clock is Beijing time (UTC+8); ticks are 25 us UTC ticks since 1970-01-01. first_utc_ticks is the cadence anchor: median of header - j*IPP over sampled frames; every sampled header must agree within 4 ticks, else the file is excluded, never repaired.",
         )?;
         let names: Vec<_> = entries
             .iter()
@@ -129,7 +129,8 @@ pub fn write_catalogue(entries: &[CatalogueEntry], raw_dir: &Path, out: &Path) -
                 .collect()
         };
         for (name, v) in [
-            ("first_utc_ticks", col(&|l| l.first.utc_ticks)),
+            ("first_utc_ticks", col(&|l| l.anchor_ticks)),
+            ("first_header_utc_ticks", col(&|l| l.first.utc_ticks)),
             ("last_utc_ticks", col(&|l| l.last_ticks)),
             ("stride_bytes", col(&|l| l.stride as i64)),
             ("extra_complex_samples", col(&|l| l.extra_complex_samples)),
@@ -253,7 +254,7 @@ pub fn write_processing(
             ("filter", "Kaiser-window linear-phase lowpass, unit DC gain, single-stage centred decimation"),
             ("iq_convention", "Raw int32 pairs are (Q, I); complex input = I + jQ, the convention under which the recorded -6 MHz line is the 430 MHz carrier."),
             ("mixing", "y_in[m] = x[m] * exp(+j 2 pi f_mix m / f_in), m = absolute 16 MHz sample index since the Unix epoch (UTC), f_mix = receiver centre - 430 MHz. f_mix/f_in = 3/8 makes the table exact and phase continuous across pulses."),
-            ("timing", "Raw sample n of a pulse has absolute 16 MHz index 400*utc_ticks + 16*gate_front_us + n (25 us ticks, UTC = Beijing header clock - 8 h). Output k is the filter centred on input index 80k, so output time is k / 200 kHz exactly; the filter delay is removed. No receiver hardware delay is corrected."),
+            ("timing", "Pulse time utc_ticks is the endpoint-verified file cadence (first header + j * IPP, 25 us ticks, UTC = Beijing header clock - 8 h); header clocks within 4 ticks are kept with the deviation recorded, larger ones excluded. Raw sample n of a pulse has absolute 16 MHz index 400*utc_ticks + 16*gate_front_us + n. Output k is the filter centred on input index 80k, so output time is k / 200 kHz exactly; the filter delay is removed. No receiver hardware delay is corrected."),
             ("support", "Only outputs whose full filter support lies inside one receive window are written; window edges lose filter_delay_s; gaps between pulses are Digital RF gaps, never zero filled."),
             ("passband", "Amplitude flat within 1e-4 for |f| <= 80 kHz; -6 dB at +-100 kHz (200 kHz bandwidth); >= 90 dB attenuation for |f| >= 120 kHz. |f| <= 80 kHz is alias free; 80-100 kHz contains attenuated aliases of 100-120 kHz."),
             ("matched_vs_inverse", "Anti-alias lowpass only: no matched filtering or regularized inverse filtering of the transmitted code is applied here."),
@@ -293,13 +294,14 @@ fn meta_options() -> MetadataOptions {
         file_name: "pulse".into(),
     }
 }
-pub const META_FIELDS: [&str; 18] = [
+pub const META_FIELDS: [&str; 19] = [
     "azimuth_deg",
     "code_id",
     "code_phase",
     "elevation_deg",
     "first_output_sample",
     "gate_front_us",
+    "header_clock_deviation_ticks",
     "ipp_us",
     "output_samples",
     "pulse_width_us",
@@ -345,6 +347,7 @@ fn clean_unit(channel: &Path, unit: i64) -> Result<()> {
 #[derive(Default)]
 struct PulseRow {
     utc_ticks: i64,
+    clock_deviation: i64,
     code_phase: i64,
     first_output: i64,
     outputs: i64,
@@ -432,7 +435,12 @@ pub fn process_unit(
                 j += 1;
                 continue;
             }
-            if h.utc_ticks != expected {
+            // Pulse time is the endpoint-verified cadence. Header clocks within
+            // raw::CLOCK_TOLERANCE_TICKS (the established SYISR reader tolerance;
+            // observed: periodic +1 tick latch jitter) are kept with the deviation
+            // recorded; larger disagreements are excluded, never repaired.
+            let deviation = h.utc_ticks - expected;
+            if deviation.abs() > raw::CLOCK_TOLERANCE_TICKS {
                 exclusions.push((
                     fi as i64,
                     offset as i64,
@@ -443,6 +451,8 @@ pub fn process_unit(
                 j += 1;
                 continue;
             }
+            let mut h = h;
+            h.utc_ticks = expected;
             if h.utc_ticks <= last_ticks {
                 exclusions.push((
                     fi as i64,
@@ -532,6 +542,7 @@ pub fn process_unit(
                         ("first_output_sample", Value::U64(valid.start)),
                         ("gate_front_us", Value::I32(h.gate_front_us as i32)),
                         ("ipp_us", Value::I32(h.ipp_us as i32)),
+                        ("header_clock_deviation_ticks", Value::I32(deviation as i32)),
                         ("output_samples", Value::U64(valid.end - valid.start)),
                         ("pulse_width_us", Value::I32(h.pulse_width_us as i32)),
                         ("raw_header", Value::U8s(hb.to_vec())),
@@ -550,6 +561,7 @@ pub fn process_unit(
                 )?;
                 rows.push(PulseRow {
                     utc_ticks: h.utc_ticks,
+                    clock_deviation: deviation,
                     code_phase: h.code_phase as i64,
                     first_output: valid.start as i64,
                     outputs: (valid.end - valid.start) as i64,
@@ -576,6 +588,7 @@ pub fn process_unit(
             };
         }
         col!("utc_ticks_25us", utc_ticks);
+        col!("header_clock_deviation_ticks", clock_deviation);
         col!("code_phase", code_phase);
         col!("first_output_sample", first_output);
         col!("output_samples", outputs);
@@ -650,14 +663,17 @@ mod tests {
             };
             let hour = if min == 0 { 7 } else { 6 };
             let rx = if p % 2 == 0 { 30 } else { 70 };
+            // Frame 2 carries the observed +1 tick header-latch jitter.
+            let jitter = u16::from(p == 2);
             let hb = synthetic_header(
                 (2026, 11, 21, hour, min, sec),
-                tick as u16,
+                tick as u16 + jitter,
                 rx,
                 n,
                 (p % 64) as u16,
             );
-            let h = Header::parse(&hb).unwrap();
+            let mut h = Header::parse(&hb).unwrap();
+            h.utc_ticks -= jitter as i64;
             frames.push((h.utc_ticks, rx));
             out.write_all(&hb).unwrap();
             let g0 = h.utc_ticks as u64 * 400 + 400 * 16;
