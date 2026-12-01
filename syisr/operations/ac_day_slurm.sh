@@ -3,6 +3,7 @@
 # One-day alternating-code campaign: index, decode, fit (one Slurm task per
 # rank, ranks split the time/beam jobs), campaign maps. Submit from the
 # workspace directory (the one holding Cargo.toml and m32-reference.bc).
+# srun is taken from $SRUN when set (Slurm outside the default PATH).
 # Restartable: decoded dwells and finished fits are skipped on resubmission.
 #SBATCH --job-name=syisr-ac-day
 #SBATCH --partition=node
@@ -35,8 +36,8 @@ if [ ! -f "$root/campaign.h5" ]; then
   "$root/bin/syisr_ac" index "$raw" "$src/m32-reference.bc" "$l2" "$root" >"$root/logs/index.log" 2>&1
 fi
 if [ ! -f "$root/DECODE_COMPLETE" ]; then
-  srun -n1 -c"$SLURM_NTASKS" --cpu-bind=none "$root/bin/syisr_ac" decode "$root" "$SLURM_NTASKS" >"$root/logs/decode.log" 2>&1
+  "${SRUN:-srun}" -n1 -c"$SLURM_NTASKS" --cpu-bind=none "$root/bin/syisr_ac" decode "$root" "$SLURM_NTASKS" >"$root/logs/decode.log" 2>&1
 fi
-srun "$root/bin/syisr_ac" fit "$root" 48 >"$root/logs/fit.log" 2>&1
+"${SRUN:-srun}" "$root/bin/syisr_ac" fit "$root" 48 >"$root/logs/fit.log" 2>&1
 "$root/bin/syisr-progress-plot" "$root" "$root/plots" >"$root/logs/plot.log" 2>&1
 touch "$root/COMPLETE"
