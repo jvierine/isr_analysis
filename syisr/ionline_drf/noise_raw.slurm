@@ -6,7 +6,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=32
-#SBATCH --mem=64G
+#SBATCH --mem=120G
 #SBATCH --time=4:00:00
 set -euo pipefail
 out=${1:?output directory}
