@@ -58,12 +58,15 @@ fn main() -> Result<()> {
         boot == 0 || boot >= 32,
         "pilot0 or >=32 joint bootstrap draws"
     );
-    let rank = std::env::var("OMPI_COMM_WORLD_RANK")
-        .unwrap_or("0".into())
-        .parse::<usize>()?;
-    let size = std::env::var("OMPI_COMM_WORLD_SIZE")
-        .unwrap_or("1".into())
-        .parse::<usize>()?;
+    // Open MPI rank variables, else Slurm task variables (srun without MPI).
+    let var = |a: &str, b: &str, d: &str| -> Result<usize> {
+        Ok(std::env::var(a)
+            .or_else(|_| std::env::var(b))
+            .unwrap_or(d.into())
+            .parse::<usize>()?)
+    };
+    let rank = var("OMPI_COMM_WORLD_RANK", "SLURM_PROCID", "0")?;
+    let size = var("OMPI_COMM_WORLD_SIZE", "SLURM_NTASKS", "1")?;
     let threads = std::env::var("RAYON_NUM_THREADS")
         .unwrap_or("2".into())
         .parse::<usize>()?;

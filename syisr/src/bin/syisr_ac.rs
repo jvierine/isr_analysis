@@ -96,7 +96,7 @@ fn reference(
 }
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    ensure!(a.len()>=3,"syisr_ac index RAW PHASE L2 OUT | decode ROOT [THREADS] | fit ROOT [BOOTSTRAPS] | status ROOT");
+    ensure!(a.len()>=3,"syisr_ac index RAW PHASE L2 OUT | decode ROOT [THREADS] | fit ROOT [BOOTSTRAPS] | rejob INPUT_ROOT OUT_ROOT | status ROOT");
     match a[1].as_str() {
         "index" => {
             ensure!(a.len() == 6, "index rawdir phase l2-or-none campaignroot");
@@ -383,6 +383,58 @@ fn main() -> Result<()> {
                 p.heights.len(),
                 p.mask_summary.masked as f64 / p.mask_summary.total as f64
             );
+        }
+        "rejob" => {
+            // One job per beam visit (consecutive dwells of one beam, gaps
+            // < 1 s, e.g. split at a 30 min boundary): the L2 cadence. The
+            // decoded products are shared through a symlinked decoded/.
+            ensure!(a.len() == 4, "rejob INPUT_ROOT OUT_ROOT");
+            let input = fs::canonicalize(&a[2])?;
+            let out = Path::new(&a[3]);
+            fs::create_dir_all(out)?;
+            let mut c: Campaign = campaign::load(&input.join("campaign.h5"))?;
+            let usable = |d: &syisr_ac::campaign::Dwell| {
+                d.pulses >= (64 - d.first_code as usize) % 64 + 64
+            };
+            let mut jobs: Vec<syisr_ac::campaign::Job> = vec![];
+            let mut last: Option<usize> = None;
+            for d in &c.dwells {
+                let joined = last.is_some_and(|l| {
+                    let p = &c.dwells[l];
+                    p.az_raw == d.az_raw && p.el_raw == d.el_raw && d.start - p.end < 1.
+                });
+                if !joined {
+                    jobs.push(syisr_ac::campaign::Job {
+                        id: format!("{:.0}_az{}_el{}", d.start.floor(), d.az_raw, d.el_raw),
+                        start: d.start,
+                        end: d.end,
+                        az: d.az,
+                        el: d.el,
+                        dwells: vec![],
+                    });
+                }
+                let j = jobs.last_mut().unwrap();
+                j.end = d.end;
+                if usable(d) {
+                    j.dwells.push(d.id);
+                }
+                last = Some(d.id);
+            }
+            jobs.retain(|j| !j.dwells.is_empty());
+            println!("{} visit jobs (from {} 30 min jobs)", jobs.len(), c.jobs.len());
+            c.jobs = jobs;
+            c.schema = format!("{}; jobs per beam visit", c.schema);
+            campaign::save(&out.join("campaign.h5"), &c)?;
+            let link = out.join("decoded");
+            if !link.exists() {
+                std::os::unix::fs::symlink(input.join("decoded"), &link)?;
+            }
+            if input.join("DECODE_COMPLETE").exists() {
+                fs::copy(input.join("DECODE_COMPLETE"), out.join("DECODE_COMPLETE"))?;
+            }
+            if input.join("m32-reference.bc").exists() {
+                fs::copy(input.join("m32-reference.bc"), out.join("m32-reference.bc"))?;
+            }
         }
         "status" => {
             let root = Path::new(&a[2]);
