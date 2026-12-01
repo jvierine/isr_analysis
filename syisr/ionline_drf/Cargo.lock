@@ -1033,7 +1033,7 @@ dependencies = [
 [[package]]
 name = "rustplotlib"
 version = "0.1.0"
-source = "git+https://github.com/jvierine/rustplotlib?rev=96e8aaafce8607f8aa506cd59089255a904fc499#96e8aaafce8607f8aa506cd59089255a904fc499"
+source = "git+https://github.com/jvierine/rustplotlib?rev=47483d1#47483d119344b7f19a105cb88131e8051d94c780"
 dependencies = [
  "anyhow",
  "base64",
