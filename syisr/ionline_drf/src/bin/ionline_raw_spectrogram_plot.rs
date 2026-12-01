@@ -1,0 +1,201 @@
+//! ionline_raw_spectrogram_plot NOISE_RAW.h5 RECEIVER_FIR.h5 FIR_INTERVAL_S OUT_PREFIX
+//!
+//! End-of-IPP spectrum of a narrowband raw recording, in the layout of
+//! `ionline_tail_spectrogram`: a) per-minute spectrum against time, dB relative
+//! to each minute's median over the inner 60% of the band; b) the average with
+//! the white-noise shape predicted from the supplied receiver voltage FIR
+//! (taps on FIR_INTERVAL_S, aliased at the recording sample rate). Input is an
+//! `ionline_noise raw` product: `tail_spectrum_adu2` is the per-bin median over
+//! pulses / ln 2 of DC-removed tail periodograms. The DC bin is excluded.
+//! Frequency is baseband (receiver centred on the transmitter frequency).
+include!("../glibc217.rs");
+use anyhow::{ensure, Result};
+use rustplotlib::*;
+
+fn main() -> Result<()> {
+    let a: Vec<String> = std::env::args().collect();
+    ensure!(
+        a.len() == 5,
+        "NOISE_RAW.h5 RECEIVER_FIR.h5 FIR_INTERVAL_S OUT_PREFIX"
+    );
+    let h = hdf5::File::open(&a[1])?;
+    let times: Vec<f64> = h.dataset("utc_unix_s")?.read_raw()?;
+    let freq0: Vec<f64> = h.dataset("tail_spectrum_frequency_hz")?.read_raw()?;
+    let flat: Vec<f64> = h.dataset("tail_spectrum_adu2")?.read_raw()?;
+    let rate: f64 = h.attr("sample_rate_hz")?.read_scalar()?;
+    let nf = freq0.len();
+    let nt = times.len();
+    ensure!(flat.len() == nt * nf, "spectrum shape");
+    // Reorder bins to ascending frequency.
+    let mut order: Vec<usize> = (0..nf).collect();
+    order.sort_by(|&i, &j| freq0[i].total_cmp(&freq0[j]));
+    let freq: Vec<f64> = order.iter().map(|&i| freq0[i]).collect();
+    let rows: Vec<Vec<f64>> = (0..nt)
+        .map(|t| order.iter().map(|&i| flat[t * nf + i]).collect())
+        .collect();
+    let dc: Vec<bool> = freq
+        .iter()
+        .map(|f| f.abs() < 0.5 * rate / nf as f64)
+        .collect();
+    let band: Vec<usize> = (0..nf)
+        .filter(|&i| freq[i].abs() <= 0.3 * rate && !dc[i])
+        .collect();
+    let median = |v: &mut Vec<f64>| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[v.len() / 2]
+    };
+    // Receiver FIR (voltage taps on a fine grid), aliased power response.
+    let fir = hdf5::File::open(&a[2])?;
+    let taps: Vec<f64> = fir.dataset("voltage_impulse_response")?.read_raw()?;
+    let dt: f64 = a[3].parse()?;
+    let dcg: f64 = taps.iter().sum();
+    let resp2 = |f: f64| -> f64 {
+        let (mut re, mut im) = (0., 0.);
+        for (k, t) in taps.iter().enumerate() {
+            let ph = 2. * std::f64::consts::PI * f * k as f64 * dt;
+            re += t * ph.cos();
+            im -= t * ph.sin();
+        }
+        (re * re + im * im) / (dcg * dcg)
+    };
+    let shape: Vec<f64> = freq
+        .iter()
+        .map(|&f| {
+            // Aliases only within the FIR grid's own Nyquist band.
+            (-40..=40)
+                .map(|m| f + m as f64 * rate)
+                .filter(|g| g.abs() < 0.5 / dt)
+                .map(resp2)
+                .sum()
+        })
+        .collect();
+    let mean: Vec<f64> = (0..nf)
+        .map(|j| rows.iter().map(|r| r[j]).sum::<f64>() / nt as f64)
+        .collect();
+    let level = median(&mut band.iter().map(|&i| mean[i] / shape[i]).collect());
+    let rel: Vec<Vec<f64>> = rows
+        .iter()
+        .map(|r| {
+            let m = median(&mut band.iter().map(|&i| r[i]).collect());
+            r.iter().map(|v| 10. * (v / m).log10()).collect()
+        })
+        .collect();
+
+    // Figure, same layout as the Digital RF end-of-IPP spectrogram.
+    let half = rate / 2e3;
+    let tday = (times[0] / 86400.).floor() * 86400.;
+    let hours: Vec<f64> = times.iter().map(|t| (t - tday) / 3600.).collect();
+    let step = if nt > 1 {
+        (hours[nt - 1] - hours[0]) / (nt - 1) as f64
+    } else {
+        1. / 60.
+    };
+    let mut xe: Vec<f64> = hours.iter().map(|h| h - 0.5 * step).collect();
+    xe.push(hours[nt - 1] + 0.5 * step);
+    let df = rate / nf as f64 / 1e3;
+    let fe: Vec<f64> = (0..=nf)
+        .map(|i| freq[0] / 1e3 + (i as f64 - 0.5) * df)
+        .collect();
+    let mut cells = vec![f64::NAN; nf * nt];
+    for (c, r) in rel.iter().enumerate() {
+        for j in 0..nf {
+            if !dc[j] {
+                cells[j * nt + c] = r[j].clamp(-3., 6.);
+            }
+        }
+    }
+    let mut f = Figure::new(IntendedUse::ArticleWide);
+    f.height_mm = 128.;
+    let scale = f.scale(Scale::new(
+        [-3., 6.],
+        Normalization::Linear,
+        ColorMap::storm(),
+    )?);
+    let first = (xe[0] / 3.).ceil() as i64 * 3;
+    let ticks: Vec<f64> = (0..)
+        .map(|i| (first + 3 * i) as f64)
+        .take_while(|h| *h <= xe[nt])
+        .collect();
+    let labels: Vec<String> = ticks
+        .iter()
+        .map(|h| {
+            let t = chrono::DateTime::from_timestamp((tday + h * 3600.) as i64, 0).unwrap();
+            if t.format("%H").to_string() == "00" {
+                format!(r"$\text{{{}}}$", t.format("%d %b"))
+            } else {
+                format!(r"$\text{{{}}}$", t.format("%H:%M"))
+            }
+        })
+        .collect();
+    let flabel = r"$f-f_\mathrm{tx}\;[\mathrm{kHz}]$";
+    let mut ax = Axes::new([xe[0], xe[nt]], [-half, half], r"$\text{UTC}$", flabel);
+    ax.xticks = ticks;
+    ax.xminor_ticks = vec![];
+    ax.xticklabels = Some(labels);
+    let mut pa = Panel::new(Rect::new(20., 8., 130., 50.), ax);
+    pa.push(Layer::Pcolormesh(Field::new(
+        xe.clone(),
+        fe.clone(),
+        cells,
+        scale,
+    )?));
+    f.panels.push(pa);
+    let mut bar = Colorbar::new(
+        Rect::new(154., 8., 2.5, 50.),
+        scale,
+        r"$\mathrm{PSD}/\mathrm{median}\;[\mathrm{dB}]$",
+        vec![-3., 0., 3., 6.],
+    );
+    bar.horizontal = false;
+    f.colorbars.push(bar);
+    let db = |v: &[f64]| -> Vec<[f64; 2]> {
+        freq.iter()
+            .zip(v)
+            .zip(&dc)
+            .filter(|(_, d)| !**d)
+            .map(|((x, y), _)| [x / 1e3, 10. * (y / level).log10()])
+            .collect()
+    };
+    let mut pb = Panel::new(
+        Rect::new(20., 74., 130., 36.),
+        Axes::new(
+            [-half, half],
+            [-4., 14.],
+            flabel,
+            r"$\mathrm{relative\ PSD}\;[\mathrm{dB}]$",
+        ),
+    );
+    pb.plot(db(&mean), "measured, robust average");
+    let pred: Vec<f64> = shape.iter().map(|v| v * level).collect();
+    pb.plot(db(&pred), "predicted receiver FIR noise shape");
+    f.panels.push(pb);
+    f.labels.push(Label::new(r"$a)$", 6., 4.));
+    f.labels.push(Label::new(r"$b)$", 6., 70.));
+    for ext in ["png", "svg"] {
+        f.save(format!("{}.{ext}", a[4]))?;
+    }
+    let out = hdf5::File::create(format!("{}.h5", a[4]))?;
+    out.new_dataset_builder()
+        .with_data(&freq)
+        .create("frequency_hz")?;
+    out.new_dataset_builder()
+        .with_data(&mean)
+        .create("mean_psd_adu2")?;
+    out.new_dataset_builder()
+        .with_data(&pred)
+        .create("predicted_white_noise_psd_adu2")?;
+    out.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create("description")?.write_scalar(
+        &"Average of per-minute end-of-IPP robust spectra (per-bin median over pulses / ln 2, DC removed per pulse) and the receiver-FIR white-noise shape aliased at the sample rate, scaled to the measured level within the inner 60% of the band."
+            .parse::<hdf5::types::VarLenUnicode>()?,
+    )?;
+    let pk = (0..nf)
+        .filter(|&i| !dc[i])
+        .max_by(|&i, &j| (mean[i] / shape[i]).total_cmp(&(mean[j] / shape[j])))
+        .unwrap();
+    println!(
+        "{nt} minutes; strongest feature {:.3} kHz at {:.1} dB",
+        freq[pk] / 1e3,
+        10. * (mean[pk] / shape[pk] / level).log10()
+    );
+    Ok(())
+}
