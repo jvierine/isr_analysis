@@ -14,16 +14,54 @@
 //! (Ne enters the model linearly apart from the Debye term, below 0.5 percent
 //! for gain changes of 10 percent), and density_gain is the beam constant.
 //! Beams missing from the table are left out.
+//!
+//! One-sigma errors ne_sigma_m3, te_sigma_k, ti_sigma_k, velocity_sigma_m_s
+//! propagate each fit's stored control covariance (conditional Gauss-Newton
+//! curvature with diagonal data weights, conditional on the fixed H+ profile)
+//! through the cubic B-spline basis at the gate altitude; NaN when the fit
+//! stored no covariance. They are formal errors, not scaled by the reduced
+//! chi-square, which is stored per profile.
 include!("../glibc217.rs");
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
-use syisr_ac::{campaign, fitting::Profile, gain_table::GainTable, h_time_spline::HTimeSpline};
+use syisr_ac::{campaign, fitting::Profile, gain_table::GainTable, h_time_spline::HTimeSpline, spline::Spline};
+
+/// Per-gate formal 1-sigma of (log Ne, Ti, Te, vi) from the control covariance
+/// (control-major, 6 coordinates per control, column-major); None without one.
+fn gate_sigmas(v: &serde_json::Value, alts: &[f64]) -> Option<Vec<[f64; 4]>> {
+    let cov: Vec<f64> = serde_json::from_value(v["nominal_fit"]["transformed_covariance"].clone()).ok()?;
+    let spline: Spline = serde_json::from_value(v["spline"].clone()).ok()?;
+    let m = (cov.len() as f64).sqrt().round() as usize;
+    if m * m != cov.len() || m % 6 != 0 {
+        return None;
+    }
+    Some(
+        alts.iter()
+            .map(|&z| {
+                let w = spline.weights(z);
+                let var = |k: usize| -> f64 {
+                    let mut s = 0.;
+                    for &(i, a) in &w {
+                        for &(j, b) in &w {
+                            let (ii, jj) = (6 * i + k, 6 * j + k);
+                            if ii < m && jj < m {
+                                s += a * b * cov[ii + jj * m];
+                            }
+                        }
+                    }
+                    s.max(0.)
+                };
+                [var(0).sqrt(), var(1).sqrt(), var(2).sqrt(), var(3).sqrt()]
+            })
+            .collect(),
+    )
+}
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     ensure!(a.len() >= 4, "export_joint_beams OUT.h5 H_SPLINE.h5|none JOINT_ROOT...");
-    let mut beams: BTreeMap<(i64, i64), Vec<(Profile, bool)>> = BTreeMap::new();
+    let mut beams: BTreeMap<(i64, i64), Vec<(Profile, bool, Option<Vec<[f64; 4]>>, f64)>> = BTreeMap::new();
     for root in &a[3..] {
         let dir = Path::new(root).join("joint-fits");
         for e in std::fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
@@ -33,12 +71,15 @@ fn main() -> Result<()> {
             }
             let v: serde_json::Value = campaign::load(&p)?;
             let converged = v["nominal_fit"]["status"].as_str().is_some_and(|s| s.starts_with("converged"));
+            let rchi = v["nominal_fit"]["reduced_chi_square"].as_f64().unwrap_or(f64::NAN);
+            let alts: Vec<f64> = v["gates"].as_array().map_or(vec![], |g| g.iter().map(|x| x["altitude_km"].as_f64().unwrap_or(f64::NAN)).collect());
+            let sig = gate_sigmas(&v, &alts);
             let prof: Profile = serde_json::from_value(v)?;
             let key = (
                 (prof.job.az * 65536. / 360.).round() as i64,
                 (prof.job.el * 65536. / 360.).round() as i64,
             );
-            beams.entry(key).or_default().push((prof, converged));
+            beams.entry(key).or_default().push((prof, converged, sig, rchi));
         }
     }
     ensure!(!beams.is_empty(), "no joint profiles");
@@ -64,7 +105,7 @@ fn main() -> Result<()> {
             None => None,
         };
         if let Some(g) = fixed {
-            for (p, _) in list.iter_mut() {
+            for (p, ..) in list.iter_mut() {
                 let scale = p.calibration_gain.map_or(1., |b| g / b);
                 for gate in p.gates.iter_mut() {
                     gate.ne_m3 = gate.ne_m3.map(|n| n * scale);
@@ -76,7 +117,7 @@ fn main() -> Result<()> {
         list.dedup_by(|x, y| (x.0.job.start - y.0.job.start).abs() < 1.);
         let edges = list[0].0.altitude_edges_km.clone();
         let ng = list[0].0.gates.len();
-        list.retain(|(p, _)| {
+        list.retain(|(p, ..)| {
             p.gates.len() == ng
                 && p.altitude_edges_km.len() == edges.len()
                 && p.altitude_edges_km.iter().zip(&edges).all(|(x, y)| (x - y).abs() < 1e-6)
@@ -100,9 +141,28 @@ fn main() -> Result<()> {
         w("altitude_edges_km", &edges)?;
         w("density_gain", &list.iter().map(|x| x.0.calibration_gain.unwrap_or(f64::NAN)).collect::<Vec<_>>())?;
         w("converged", &list.iter().map(|x| f64::from(u8::from(x.1))).collect::<Vec<_>>())?;
+        w("reduced_chi_square", &list.iter().map(|x| x.3).collect::<Vec<_>>())?;
+        let sigma = |k: usize| -> Vec<f64> {
+            let mut out = vec![f64::NAN; ng * np];
+            for (c, (p, _, s, _)) in list.iter().enumerate() {
+                let Some(s) = s else { continue };
+                for (gi, gate) in p.gates.iter().enumerate() {
+                    let v = match k {
+                        0 => gate.ne_m3.map(|n| n * s[gi][0]),
+                        1 => Some(1000. * s[gi][1] * gate.node.as_ref().map_or(f64::NAN, |n| n.ti_k / 1000.)),
+                        2 => Some(1000. * s[gi][2] * gate.node.as_ref().map_or(f64::NAN, |n| n.te_k / 1000.)),
+                        _ => Some(1000. * s[gi][3]),
+                    };
+                    if let Some(v) = v {
+                        out[gi * np + c] = v;
+                    }
+                }
+            }
+            out
+        };
         let field = |sel: &dyn Fn(&syisr_ac::fitting::Gate) -> Option<f64>| -> Vec<f64> {
             let mut out = vec![f64::NAN; ng * np];
-            for (k, (p, _)) in list.iter().enumerate() {
+            for (k, (p, ..)) in list.iter().enumerate() {
                 for (gi, gate) in p.gates.iter().enumerate() {
                     if let Some(v) = sel(gate) {
                         out[gi * np + k] = v;
@@ -118,6 +178,10 @@ fn main() -> Result<()> {
         w2("h_fraction", &field(&|g| {
             g.node.as_ref().map(|n| if g.altitude_km <= 500. { 0. } else { n.h_fraction })
         }))?;
+        w2("ne_sigma_m3", &sigma(0))?;
+        w2("ti_sigma_k", &sigma(1))?;
+        w2("te_sigma_k", &sigma(2))?;
+        w2("velocity_sigma_m_s", &sigma(3))?;
         total += np;
         println!("beam az {:.1} el {:.1}: {np} profiles, {ng} gates", list[0].0.job.az, list[0].0.job.el);
     }
