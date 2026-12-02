@@ -201,8 +201,14 @@ impl Theory {
         )
     }
     fn at_field(b: f64, alpha: f64, df: f64) -> Result<Self> {
+        Self::at_field_with_k(b, alpha, 4. * PI * radar_frequency_hz() / 299792458., df)
+    }
+    /// Field magnitude b [nT], aspect alpha [deg] and an explicit Bragg
+    /// wavenumber k [rad/m] (bistatic scattering); velocity is then the
+    /// component along k-hat.
+    pub fn at_field_with_k(b: f64, alpha: f64, k: f64, df: f64) -> Result<Self> {
         ensure!(alpha > 3., "collisionless electron response is not validated within 3 degrees of perpendicular B (aspect={alpha})");
-        let k = 4. * PI * radar_frequency_hz() / 299792458.;
+        ensure!(k.is_finite() && k > 0., "invalid Bragg wavenumber");
         let temps: Vec<_> = (0..=200)
             .map(|j| 150. * (20000_f64 / 150.).powf(j as f64 / 200.))
             .collect();
