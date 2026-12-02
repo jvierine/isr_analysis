@@ -458,7 +458,16 @@ pub fn fit(
             })
             .collect();
         let theory = match Theory::from_beam(range, job.az, job.el, 500.) {
-            Ok(t) => Arc::new(t),
+            Ok(mut t) => {
+                if let Some(h) = crate::iri_composition::heavy_fractions(
+                    root,
+                    0.5 * (job.start + job.end),
+                    height,
+                )? {
+                    t.heavy_ion_fractions = h;
+                }
+                Arc::new(t)
+            }
             Err(_) => {
                 gates.push(Gate {
                     altitude_km: height,
@@ -681,7 +690,14 @@ pub fn fit(
     if let Some(gain) = gain {
         for (i, g) in gates.iter_mut().enumerate() {
             if let Some(n) = &g.node {
-                if let Ok(t) = Theory::from_beam(g.range_km, job.az, job.el, 500.) {
+                if let Ok(mut t) = Theory::from_beam(g.range_km, job.az, job.el, 500.) {
+                    if let Some(h) = crate::iri_composition::heavy_fractions(
+                        root,
+                        0.5 * (job.start + job.end),
+                        g.altitude_km,
+                    )? {
+                        t.heavy_ion_fractions = h;
+                    }
                     g.ne_m3 = Some(density(&t, n, gain, g.range_km));
                     let mut random = Rng((job.start as u64) ^ (i as u64 + 733) * 314159);
                     let mut values: Vec<f64> = g
