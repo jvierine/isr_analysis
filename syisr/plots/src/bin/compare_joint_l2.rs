@@ -11,7 +11,8 @@
 //! The joint Ne is empirically calibrated to L2 density, so the Ne comparison
 //! is not independent; temperatures and velocities are. Velocity sign
 //! conventions are not reconciled here (joint: toward radar positive).
-//! Profile figure: median (solid), quartiles (dashed), zero (dotted); gates
+//! Side-by-side figure: L2 (left) and joint (right) on their own gates and
+//! times with shared colour scales. Profile figure: median (solid), quartiles (dashed), zero (dotted); gates
 //! with fewer than 20 pairs are omitted.
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, NaiveDateTime};
@@ -306,6 +307,104 @@ fn main() -> Result<()> {
     }
     for ext in ["png", "svg"] {
         g2.save(format!("{out}_profiles.{ext}"))?;
+    }
+
+    // Figure 3: the two fits side by side (each on its own gates and times,
+    // shared colour scales), over the joint profiles' time span.
+    let cols_of = |times: &[f64], tmax: f64| -> (Vec<f64>, Vec<Option<usize>>) {
+        let sel: Vec<usize> = (0..times.len()).filter(|&i| times[i] >= t0 && times[i] < tmax).collect();
+        let mut xe = vec![];
+        let mut cols = vec![];
+        for (k, &i) in sel.iter().enumerate() {
+            if xe.is_empty() {
+                xe.push(xd(times[i]));
+            } else if xd(times[i]) > *xe.last().unwrap() + 1e-9 {
+                cols.push(None);
+                xe.push(xd(times[i]));
+            }
+            let next = sel.get(k + 1).map_or(f64::INFINITY, |&q| times[q]);
+            cols.push(Some(i));
+            xe.push(xd(next.min(times[i] + 720.).min(tmax)));
+        }
+        (xe, cols)
+    };
+    let tmax = t0 + ndays * 86400.;
+    let (jxe, jcols) = cols_of(&jt, tmax);
+    let lt: Vec<f64> = l2.iter().map(|r| r.t).collect();
+    let (lxe, lcols) = cols_of(&lt, tmax);
+    // Joint altitude cells up to 1000 km; L2 cells from gate centres (100-1000 km).
+    let jtop = jedges.iter().position(|z| *z >= top).map_or(ngj, |i| i);
+    let jye: Vec<f64> = jedges[..=jtop].to_vec();
+    let lsel: Vec<usize> = (0..nr).filter(|&g| lz[g] >= 100. && lz[g] <= top).collect();
+    let mut lye = vec![];
+    for (k, &g) in lsel.iter().enumerate() {
+        lye.push(if k == 0 { lz[g] - 0.5 * (lz[lsel[1]] - lz[g]) } else { 0.5 * (lz[lsel[k - 1]] + lz[g]) });
+    }
+    let ll = *lsel.last().unwrap();
+    lye.push(lz[ll] + 0.5 * (lz[ll] - lz[lsel[lsel.len() - 2]]));
+    let quantities: [(&str, [f64; 2], ColorMap, Vec<f64>); 4] = [
+        (r"$\log_{10} N_e\;[\mathrm{m^{-3}}]$", [10., 12.5], ColorMap::storm(), vec![10., 11., 12.]),
+        (r"$T_e\;[\mathrm{K}]$", [500., 4000.], ColorMap::storm(), vec![1000., 2000., 3000., 4000.]),
+        (r"$T_i\;[\mathrm{K}]$", [500., 2500.], ColorMap::storm(), vec![500., 1500., 2500.]),
+        (r"$v_i\;[\mathrm{m\,s^{-1}}]$", [-100., 100.], ColorMap::diverging(), vec![-100., 0., 100.]),
+    ];
+    // Interior day ticks only, so neighbouring panels' edge labels cannot collide.
+    let dticks: Vec<f64> = (1..ndays as i64).map(|i| i as f64).collect();
+    let dlabels: Vec<String> = dticks
+        .iter()
+        .map(|dd| format!(r"$\text{{{}}}$", DateTime::from_timestamp((t0 + LOCAL_S + dd * 86400.) as i64, 0).unwrap().format("%d %b")))
+        .collect();
+    let mut g3 = Figure::new(IntendedUse::ArticleWide);
+    g3.height_mm = 178.;
+    let (y0, hgt, gap) = (10., 31., 11.);
+    for (k, (label, lim, cmap, cticks)) in quantities.into_iter().enumerate() {
+        let scale = g3.scale(Scale::new(lim, Normalization::Linear, cmap)?);
+        let y = y0 + k as f64 * (hgt + gap);
+        for side in 0..2 {
+            let (xe, cols, ye) = if side == 0 { (&lxe, &lcols, &lye) } else { (&jxe, &jcols, &jye) };
+            let nrow = ye.len() - 1;
+            let nc = cols.len();
+            let mut cells = vec![f64::NAN; nrow * nc];
+            for (cc, col) in cols.iter().enumerate() {
+                let Some(i) = col else { continue };
+                for row in 0..nrow {
+                    let v = if side == 0 {
+                        let g = lsel[row];
+                        let r = &l2[*i];
+                        [r.ne[g].log10(), r.te[g], r.ti[g], r.vi[g]][k]
+                    } else {
+                        let ji = row * np + *i;
+                        [if jne[ji] > 0. { jne[ji].log10() } else { f64::NAN }, jte[ji], jti[ji], jvi[ji]][k]
+                    };
+                    if v.is_finite() {
+                        cells[row * nc + cc] = v.clamp(lim[0], lim[1]);
+                    }
+                }
+            }
+            let mut ax = Axes::new(
+                [0., ndays],
+                [100., top],
+                if k == 3 { r"$\text{China local time (UTC+8)}$" } else { "" },
+                if side == 0 { r"$h\;[\mathrm{km}]$" } else { "" },
+            );
+            ax.xticks = dticks.clone();
+            ax.xminor_ticks = (0..(2. * ndays) as i64).map(|i| i as f64 * 0.5 + 0.5).filter(|v| v.fract() != 0.).collect();
+            ax.xticklabels = Some(dlabels.clone());
+            ax.yticks = if side == 0 { vec![200., 400., 600., 800., 1000.] } else { vec![] };
+            let x = if side == 0 { 17. } else { 86. };
+            let mut p = Panel::new(Rect::new(x, y, 64., hgt), ax);
+            p.push(Layer::Pcolormesh(Field::new(xe.clone(), ye.clone(), cells, scale)?));
+            g3.panels.push(p);
+        }
+        let mut bar = Colorbar::new(Rect::new(154., y, 2.5, hgt), scale, label, cticks);
+        bar.horizontal = false;
+        g3.colorbars.push(bar);
+        g3.labels.push(Label::new(format!(r"${})$", ["a", "b", "c", "d"][k]), 4., y - 2.));
+    }
+    g3.labels.push(Label::new(r"$\text{L2}$", 46., 4.));
+    g3.labels.push(Label::new(r"$\text{joint full-profile inversion}$", 100., 4.));
+    for ext in ["png", "svg"] {
+        g3.save(format!("{out}_side.{ext}"))?;
     }
     let mut dts: Vec<f64> = pdt.iter().map(|x| x.abs()).collect();
     println!("{n} pairs of {np} joint profiles; median |dt| {:.0} s", median(&mut dts));
