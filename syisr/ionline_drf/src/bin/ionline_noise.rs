@@ -805,6 +805,8 @@ struct RawOptions {
     elevation_raw: Option<u16>,
     /// Bin contiguous runs of selected pulses (beam dwells) instead of UTC minutes.
     dwell: bool,
+    /// Longest dwell bin in seconds (dwell mode; default 60).
+    bin_seconds: f64,
 }
 
 fn raw_series(out: &str, tail: usize, files: &[String], opt: &RawOptions) -> Result<()> {
@@ -868,7 +870,7 @@ fn raw_series(out: &str, tail: usize, files: &[String], opt: &RawOptions) -> Res
         let split = i == idx.len()
             || if opt.dwell {
                 idx[i].0 - idx[i - 1].0 > 3 * ipp_ticks
-                    || idx[i].0 - idx[s].0 >= 60 * raw::TICKS_PER_SECOND
+                    || (idx[i].0 - idx[s].0) as f64 >= opt.bin_seconds * raw::TICKS_PER_SECOND as f64
             } else {
                 idx[i].0.div_euclid(60 * raw::TICKS_PER_SECOND)
                     != idx[s].0.div_euclid(60 * raw::TICKS_PER_SECOND)
@@ -996,8 +998,9 @@ fn raw_series(out: &str, tail: usize, files: &[String], opt: &RawOptions) -> Res
     attr(&f, "tail_samples", tail as f64)?;
     attr(&f, "tx_frequency_hz", first.tx_frequency_hz)?;
     attr(&f, "expected_pulses_per_bin", expected)?;
+    attr(&f, "bin_seconds", opt.bin_seconds)?;
     let binning = if opt.dwell {
-        "dwell: contiguous runs of selected pulses (gaps < 3 IPP, at most 60 s); bins with >= 90% of the median run length"
+        "dwell: contiguous runs of selected pulses (gaps < 3 IPP), split into bins of at most bin_seconds; bins with >= 90% of the median bin length"
     } else {
         "UTC minute; bins with >= 90% of a full minute of pulses"
     };
@@ -1039,6 +1042,7 @@ fn main() -> Result<()> {
             let mut opt = RawOptions {
                 elevation_raw: None,
                 dwell: false,
+                bin_seconds: 60.,
             };
             let mut files = vec![];
             let mut it = a[4..].iter();
@@ -1048,13 +1052,17 @@ fn main() -> Result<()> {
                         opt.elevation_raw = Some(it.next().context("elevation code")?.parse()?)
                     }
                     "--dwell" => opt.dwell = true,
+                    "--bin-seconds" => {
+                        opt.bin_seconds = it.next().context("bin seconds")?.parse()?;
+                        ensure!(opt.bin_seconds > 0., "positive bin length");
+                    }
                     _ => files.push(x.clone()),
                 }
             }
             raw_series(&a[2], a[3].parse()?, &files, &opt)
         }
         _ => anyhow::bail!(
-            "ionline_noise series OUT_ROOT NOISE.h5 | fit NOISE.h5 SKY.h5 OUT.h5 FIGURE_PREFIX [--per-day-gain] [--all-gain] | raw NOISE.h5 TAIL_SAMPLES [--elevation-raw CODE] [--dwell] RAW_FILE..."
+            "ionline_noise series OUT_ROOT NOISE.h5 | fit NOISE.h5 SKY.h5 OUT.h5 FIGURE_PREFIX [--per-day-gain] [--all-gain] | raw NOISE.h5 TAIL_SAMPLES [--elevation-raw CODE] [--dwell [--bin-seconds S]] RAW_FILE..."
         ),
     }
 }
