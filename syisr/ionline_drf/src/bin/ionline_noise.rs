@@ -449,6 +449,9 @@ fn fit(noise: &str, sky: &str, out: &str, fig: &str, per_day: bool, all_gain: bo
     write(&f, "noise_power_adu2", &p)?;
     write(&f, "sky_temperature_k", &tsky)?;
     write(&f, "sun_elevation_deg", &sun)?;
+    if let Ok(v) = read_f64(&sf, "sun_beam_angle_deg") {
+        write(&f, "sun_beam_angle_deg", &v)?;
+    }
     write(&f, "system_temperature_k", &tsys)?;
     write(&f, "receiver_temperature_per_minute_k", &trx_t)?;
     let model: Vec<f64> = tsky.iter().zip(&gi).map(|(k, g)| g * (trx_p + k)).collect();
