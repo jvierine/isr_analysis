@@ -305,11 +305,15 @@ pub fn fit(
     }
     let response = kernel(codes, &noise, period);
     // Lags formed by the decoder (weak 32-code cycles omit half-baud lags).
+    // SYISR_FIT_WHOLE_BAUD_ONLY additionally drops the half-baud (odd) lags,
+    // a diagnostic for half-baud response-model errors.
+    let whole_baud_only = std::env::var_os("SYISR_FIT_WHOLE_BAUD_ONLY").is_some();
     let used: Vec<bool> = (0..NL)
         .map(|l| {
-            dwells.iter().any(|d| {
-                (0..d.cycles).any(|c| (0..ng).any(|g| d.valid[c * ng * NL + g * NL + l]))
-            })
+            (!whole_baud_only || (l + 1) % 2 == 0)
+                && dwells.iter().any(|d| {
+                    (0..d.cycles).any(|c| (0..ng).any(|g| d.valid[c * ng * NL + g * NL + l]))
+                })
         })
         .collect();
     let mut gates = vec![];
