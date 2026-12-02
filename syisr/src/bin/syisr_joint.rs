@@ -74,11 +74,11 @@ fn main() -> Result<()> {
         .num_threads(threads)
         .build_global()?;
     fs::create_dir_all(out.join("joint-failures"))?;
-    for (i, j) in c.jobs.iter().enumerate() {
-        // "all", an exact job id, or a substring of job ids (e.g. "el16384").
-        if a[2] != "all" && !j.id.contains(a[2].as_str()) {
-            continue;
-        }
+    let selected = c.jobs.iter().filter(|j| {
+        // "all", or comma-separated exact job ids or id substrings (e.g. "el16384").
+        a[2] == "all" || a[2].split(',').any(|s| j.id.contains(s))
+    });
+    for (i, j) in selected.enumerate() {
         if i % size != rank {
             continue;
         }

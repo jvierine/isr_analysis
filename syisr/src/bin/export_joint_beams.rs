@@ -8,11 +8,17 @@
 //! empirical density gain, and a per-profile convergence flag. Profiles of a
 //! beam must share one gate grid. If H_SPLINE.h5 is given, the shared H+ time
 //! spline nodes are stored in group `shared_h_spline`.
+//!
+//! With SYISR_GAIN_TABLE set, Ne is put on one constant gain per beam:
+//! profiles fitted with another gain are rescaled by gain_beam/gain_profile
+//! (Ne enters the model linearly apart from the Debye term, below 0.5 percent
+//! for gain changes of 10 percent), and density_gain is the beam constant.
+//! Beams missing from the table are left out.
 include!("../glibc217.rs");
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
-use syisr_ac::{campaign, fitting::Profile, h_time_spline::HTimeSpline};
+use syisr_ac::{campaign, fitting::Profile, gain_table::GainTable, h_time_spline::HTimeSpline};
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
@@ -44,8 +50,28 @@ fn main() -> Result<()> {
             .write_scalar(&v.parse::<hdf5::types::VarLenUnicode>()?)?;
         Ok(())
     };
+    let table = GainTable::from_env()?;
     let mut total = 0;
     for ((az, el), mut list) in beams {
+        let fixed = match &table {
+            Some(t) => match t.lookup(list[0].0.job.az, list[0].0.job.el) {
+                Some((g, _)) => Some(g),
+                None => {
+                    println!("beam az {:.1} el {:.1}: no constant gain, left out", list[0].0.job.az, list[0].0.job.el);
+                    continue;
+                }
+            },
+            None => None,
+        };
+        if let Some(g) = fixed {
+            for (p, _) in list.iter_mut() {
+                let scale = p.calibration_gain.map_or(1., |b| g / b);
+                for gate in p.gates.iter_mut() {
+                    gate.ne_m3 = gate.ne_m3.map(|n| n * scale);
+                }
+                p.calibration_gain = Some(g);
+            }
+        }
         list.sort_by(|x, y| x.0.job.start.total_cmp(&y.0.job.start));
         list.dedup_by(|x, y| (x.0.job.start - y.0.job.start).abs() < 1.);
         let edges = list[0].0.altitude_edges_km.clone();
@@ -103,7 +129,12 @@ fn main() -> Result<()> {
         g.new_dataset_builder().with_data(&s.q1).create("q1_normalized")?;
         text(&g, "description", &format!("Shared H+ sigmoid transition coordinates (h_transition normalized parameters) per 30 min window from all beams; natural cubic spline in time between nodes. {}", s.source))?;
     }
-    text(&f, "description", "SYISR alternating-code full-profile inversion (syisr_joint), 2025 storm interval. Arrays [gate, profile] per beam group. Receiver delay 171 us corrected (satellite echoes). IRI NO+/O2+ below 500 km; H+ from a skew sigmoid in the IRI diffusive-height coordinate shared by all beams (30 min nodes, cubic spline in time), He+ zero; Ne, Te, Ti and velocity per beam visit. Velocity positive toward the radar. Nominal fits, no bootstrap intervals; density calibrated to L2 (empirical gain).")?;
+    text(&f, "description", "SYISR alternating-code full-profile inversion (syisr_joint), 2025 storm interval. Arrays [gate, profile] per beam group. Receiver delay 171 us corrected (satellite echoes). IRI NO+/O2+ below 500 km; H+ from a skew sigmoid in the IRI diffusive-height coordinate shared by all beams (30 min nodes, cubic spline in time), He+ zero; Ne, Te, Ti and velocity per beam visit. Velocity positive toward the radar. Nominal fits, no bootstrap intervals.")?;
+    text(&f, "density_calibration", if table.is_some() {
+        "One constant density gain per beam: median of the L2-matched gains of the beam's 30 min gated fits over the interval."
+    } else {
+        "Per-profile empirical gain matched to L2 density."
+    })?;
     println!("{total} profiles written");
     Ok(())
 }
