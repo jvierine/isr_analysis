@@ -127,7 +127,7 @@ fn main() -> Result<()> {
     let xmax = delay_us[n - 1];
     let mut ax = Axes::new(
         [600., 3500f64.min(xmax)],
-        [-30., 40.],
+        [-30., 70.],
         r"$\text{delay from transmission}\;[\mu\mathrm{s}]$",
         r"$\text{power relative to far-range noise}\;[\mathrm{dB}]$",
     );
@@ -136,15 +136,15 @@ fn main() -> Result<()> {
     p.plot(db(&total), "total power");
     p.plot(db(&coherent), "coherent (stationary) power");
     p.plot(db(&floor), "noise expectation of the coherent estimate");
-    if let (Some(lo), Some(hi)) = (ground.first(), ground.last()) {
-        let x0 = delay_us[*lo];
-        let x1 = delay_us[(*hi + 10).min(n - 1)];
-        p.push(Layer::Line(Line::series(vec![[x0, 35.], [x1, 35.]], 3)));
-        p.push(Layer::Line(Line::series(vec![[x1, -30.], [x1, 40.]], 3)));
-    }
-    if first_gate_delay.is_finite() {
-        let x = first_gate_delay * 1e6;
-        p.push(Layer::Line(Line::series(vec![[x, -30.], [x, 40.]], 4)));
+    // Clutter support = flagged samples + 10-sample margin; a native gate cell i
+    // uses samples 2i .. 2i+63, so cells i <= (last support sample)/2 touch it.
+    if let Some(hi) = ground.last() {
+        let last = (*hi + 10).min(n - 1);
+        p.plot(vec![[delay_us[last], -30.], [delay_us[last], 70.]], "end of clutter samples (+10 margin)");
+        let clean_cell = last / 2 + 1;
+        let x = (FIRST_S + 2. * clean_cell as f64 * SAMPLE_S) * 1e6;
+        p.plot(vec![[x, -30.], [x, 70.]], "first gate cell clear of clutter samples");
+        h.new_attr::<f64>().shape(()).create("first_clutter_free_gate_cell")?.write_scalar(&(clean_cell as f64))?;
     }
     f.panels.push(p);
     for ext in ["png", "svg"] {
