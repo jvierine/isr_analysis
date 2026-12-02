@@ -86,6 +86,13 @@ fn main() -> Result<()> {
                 edges = p.altitude_edges_km.clone();
             }
         }
+        // SYISR_PLOT_TOP_KM: draw only gates wholly below this altitude (gated
+        // fits are per gate, so the lower gates do not depend on the fit top).
+        let full_gates = edges.len() - 1;
+        if let Some(top) = std::env::var("SYISR_PLOT_TOP_KM").ok().and_then(|v| v.parse::<f64>().ok()) {
+            let keep = edges.iter().skip(1).take_while(|e| **e <= top + 1e-6).count();
+            edges.truncate(keep + 1);
+        }
         let ng = edges.len() - 1;
         let centre: Vec<f64> = edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
         let mut data = vec![vec![f64::NAN; ng * nt]; 6];
@@ -99,7 +106,7 @@ fn main() -> Result<()> {
             .filter(|p| (p.job.az - az).abs() < 0.001 && (p.job.el - el).abs() < 0.001)
         {
             ensure!(
-                p.gates.len() == ng && p.altitude_edges_km.len() == edges.len() && p.altitude_edges_km.iter().zip(&edges).all(|(a,b)| (a-b).abs() < 1e-8),
+                p.gates.len() == full_gates && p.altitude_edges_km.len() == full_gates + 1 && p.altitude_edges_km.iter().zip(&edges).all(|(a,b)| (a-b).abs() < 1e-8),
                 "grid mismatch; refuse plotting false resolution"
             );
             let t = ((p.job.start - first) / 1800.).round() as usize;
@@ -114,7 +121,7 @@ fn main() -> Result<()> {
                     last_exposure = last_exposure.max(w.end);
                 }
             }
-            for (k, g) in p.gates.iter().enumerate() {
+            for (k, g) in p.gates.iter().take(ng).enumerate() {
                 let idx = k * nt + t;
                 if let Some(n) = &g.node {
                     data[0][idx] = g.ne_m3.unwrap_or(f64::NAN);

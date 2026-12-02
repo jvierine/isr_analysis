@@ -6,6 +6,8 @@
 //! the fitted first lag, median and interquartile range over every converged
 //! gate between 200 and 450 km and all fits, for real and imaginary parts;
 //! d) median reduced chi-square (chi^2 / (124 - 5)) against altitude.
+//! SYISR_PLOT_BEAM selects one pointing direction (substring of the fit file
+//! name); SYISR_PLOT_TOP_KM sets the top of panel d (default 1000 km).
 //! The working chi-square uses the empirical block covariance with shrinkage,
 //! so reduced values are diagnostics, not calibrated goodness of fit.
 include!("../glibc217.rs");
@@ -42,7 +44,10 @@ fn main() -> Result<()> {
     let mut profiles: Vec<Value> = vec![];
     for e in std::fs::read_dir(root.join("fits"))? {
         let p = e?.path();
-        if p.extension().is_some_and(|x| x == "h5") {
+        // SYISR_PLOT_BEAM: only fits whose file name contains it (one beam).
+        let wanted = std::env::var("SYISR_PLOT_BEAM")
+            .map_or(true, |b| p.file_name().unwrap().to_string_lossy().contains(b.as_str()));
+        if p.extension().is_some_and(|x| x == "h5") && wanted {
             let f = hdf5::File::open(&p)?;
             profiles.push(serde_json::from_slice(
                 &f.dataset("json_utf8")?.read_raw::<u8>()?,
@@ -68,7 +73,15 @@ fn main() -> Result<()> {
     let mut titles: Vec<String> = vec![];
     let mut fig = ArticleLayout::new(177., 10.)?.figure(1., 140.)?;
     let ids = fig.grid(2, 2)?;
-    for (panel, t, tag) in [(ids[0], day, "day"), (ids[1], night, "night")] {
+    // SYISR_FIT_CHECK_LABELS="first,second" renames the two reference times
+    // (default "day,night"; e.g. "evening,pre-dawn" for a night-only run).
+    let names: Vec<String> = std::env::var("SYISR_FIT_CHECK_LABELS")
+        .unwrap_or_else(|_| "day,night".into())
+        .split(',')
+        .map(String::from)
+        .collect();
+    ensure!(names.len() == 2, "SYISR_FIT_CHECK_LABELS needs two names");
+    for (panel, t, tag) in [(ids[0], day, names[0].as_str()), (ids[1], night, names[1].as_str())] {
         let p = nearest(t);
         let start = chrono::DateTime::from_timestamp(p["job"]["start"].as_f64().unwrap() as i64, 0)
             .unwrap()
@@ -196,17 +209,21 @@ fn main() -> Result<()> {
         pc.plot(b.iter().map(|(x, q)| [*x, q[1]]).collect(), label);
     }
     // d) median reduced chi-square against altitude, day and night.
+    let top = std::env::var("SYISR_PLOT_TOP_KM")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(1000.);
     let pd = &mut fig.panels[ids[3]];
     pd.axes = Some(Axes::new(
         [0., 4.],
-        [100., 1000.],
+        [100., top],
         r"$\text{median reduced }\chi^2$",
         r"$h\;[\mathrm{km}]$",
     ));
-    for (label, want) in [("day", true), ("night", false)] {
+    for (label, want) in [(names[0].as_str(), true), (names[1].as_str(), false)] {
         let mut pts = vec![];
         let mut h0 = 100.;
-        while h0 < 1000. {
+        while h0 < top {
             let mut v: Vec<f64> = chi
                 .iter()
                 .filter(|c| c.2 == want && c.0 >= h0 && c.0 < h0 + 25.)

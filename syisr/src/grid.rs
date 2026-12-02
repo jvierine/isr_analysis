@@ -150,8 +150,8 @@ pub fn maximum_altitude_km() -> f64 {
         .map(|s| s.parse::<f64>().expect("numeric maximum altitude"))
         .unwrap_or(1000.);
     assert!(
-        (1000.0..=1500.0).contains(&z),
-        "supported fit extent is 1000 to 1500 km"
+        (600.0..=1500.0).contains(&z),
+        "supported fit extent is 600 to 1500 km"
     );
     z
 }
