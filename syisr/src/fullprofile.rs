@@ -662,7 +662,7 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
     let problem = Problem {
         coordinate_priors,
         frequency_hz: freq,
-        radar_frequency_hz: 430.2e6,
+        radar_frequency_hz: crate::theory::radar_frequency_hz(),
         shape_density_m3: 1e11,
         cells,
         products,
@@ -1105,7 +1105,7 @@ mod tests {
         let mut p = Problem {
             coordinate_priors: vec![],
             frequency_hz: freq,
-            radar_frequency_hz: 430.2e6,
+            radar_frequency_hz: crate::theory::radar_frequency_hz(),
             shape_density_m3: 1e11,
             cells,
             products: vec![

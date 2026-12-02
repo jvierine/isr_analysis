@@ -10,6 +10,17 @@ const ME: f64 = 9.1093837139e-31;
 const AMU: f64 = 1.66053906892e-27;
 const E: f64 = 1.602176634e-19;
 const EPS: f64 = 8.8541878188e-12;
+
+/// Radar (transmitter) frequency for the Bragg wavenumber and Doppler scale:
+/// `SYISR_RADAR_FREQUENCY_HZ` when set (e.g. 432e6 for the 2026-12-02
+/// recording), otherwise the long-standing SYISR 430.2 MHz.
+pub fn radar_frequency_hz() -> f64 {
+    std::env::var("SYISR_RADAR_FREQUENCY_HZ")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|f: &f64| (400e6..=460e6).contains(f))
+        .unwrap_or(430.2e6)
+}
 #[derive(Clone)]
 pub struct Theory {
     pub f: Vec<f64>,
@@ -140,7 +151,7 @@ impl Theory {
         let (b, alpha) = Self::beam_field_at_year(range, az, el, year)?;
         Ok(Self {
             f: frequency,
-            k: 4. * PI * 430.2e6 / 299792458.,
+            k: 4. * PI * radar_frequency_hz() / 299792458.,
             b: b * 1e-9,
             alpha,
             h_temperature_ratio: 1.,
@@ -191,7 +202,7 @@ impl Theory {
     }
     fn at_field(b: f64, alpha: f64, df: f64) -> Result<Self> {
         ensure!(alpha > 3., "collisionless electron response is not validated within 3 degrees of perpendicular B (aspect={alpha})");
-        let k = 4. * PI * 430.2e6 / 299792458.;
+        let k = 4. * PI * radar_frequency_hz() / 299792458.;
         let temps: Vec<_> = (0..=200)
             .map(|j| 150. * (20000_f64 / 150.).powf(j as f64 / 200.))
             .collect();

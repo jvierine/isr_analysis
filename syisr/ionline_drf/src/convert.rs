@@ -18,6 +18,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+/// Channel name kept from the first (430 MHz) conversions so existing readers
+/// work; the actual centre is `target_frequency_hz` in processing.h5.
 pub const CHANNEL: &str = "ionline-430";
 pub const OUTPUT_RATE: u64 = 200_000;
 pub const UNIT_SECONDS: i64 = 60;
@@ -252,8 +254,8 @@ pub fn write_processing(
             ("channel", CHANNEL),
             ("sample_format", "complex64: float32 real/imaginary, Digital RF compound (r, i)"),
             ("filter", "Kaiser-window linear-phase lowpass, unit DC gain, single-stage centred decimation"),
-            ("iq_convention", "Raw int32 pairs are (Q, I); complex input = I + jQ, the convention under which the recorded -6 MHz line is the 430 MHz carrier."),
-            ("mixing", "y_in[m] = x[m] * exp(+j 2 pi f_mix m / f_in), m = absolute 16 MHz sample index since the Unix epoch (UTC), f_mix = receiver centre - 430 MHz. f_mix/f_in = 3/8 makes the table exact and phase continuous across pulses."),
+            ("iq_convention", "Raw int32 pairs are (Q, I); complex input = I + jQ, the convention under which the transmitter carrier appears at (tx - receiver centre), e.g. -6 MHz."),
+            ("mixing", "y_in[m] = x[m] * exp(+j 2 pi f_mix m / f_in), m = absolute 16 MHz sample index since the Unix epoch (UTC), f_mix = receiver centre - target_frequency_hz (the transmitter frequency). f_mix/f_in = 3/8 makes the table exact and phase continuous across pulses."),
             ("timing", "Pulse time utc_ticks is the endpoint-verified file cadence (first header + j * IPP, 25 us ticks, UTC = Beijing header clock - 8 h); header clocks within 4 ticks are kept with the deviation recorded, larger ones excluded. Raw sample n of a pulse has absolute 16 MHz index 400*utc_ticks + 16*gate_front_us + n. Output k is the filter centred on input index 80k, so output time is k / 200 kHz exactly; the filter delay is removed. No receiver hardware delay is corrected."),
             ("support", "Only outputs whose full filter support lies inside one receive window are written; window edges lose filter_delay_s; gaps between pulses are Digital RF gaps, never zero filled."),
             ("passband", "Amplitude flat within 1e-4 for |f| <= 80 kHz; -6 dB at +-100 kHz (200 kHz bandwidth); >= 90 dB attenuation for |f| >= 120 kHz. |f| <= 80 kHz is alias free; 80-100 kHz contains attenuated aliases of 100-120 kHz."),

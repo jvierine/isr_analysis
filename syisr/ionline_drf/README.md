@@ -1,7 +1,9 @@
 # SYISR 430 MHz ion-line Digital RF channel
 
 Converts a wideband (16 MHz complex) SYISR raw receiver whose passband contains
-430 MHz into a 200 kHz complex64 Digital RF channel `ionline-430`, written with
+the transmitter frequency into a 200 kHz complex64 Digital RF channel centred on
+that frequency (from the frame headers: 430 MHz in November 2026, 432 MHz on
+2026-12-02; the channel keeps the name `ionline-430`), written with
 the Rust [`rdigital_rf`](https://github.com/jvierine/rdigital_rf) writer. Output
 is readable by upstream Python `digital_rf` and by `rdigital_rf`.
 
@@ -72,6 +74,9 @@ losses and any far-range echo are inside T_rx; the beam is the published 2022
 Gaussian approximation, not a measured pattern.
 
 The AC decoder (`syisr_ac decode-drf`, `src/drf_input.rs`) reads this channel:
-two samples per 10 us baud, 1.499 km native cells. Gated and full-profile fits
-still assume 10 us lag spacing and the 100 kHz receiver response, so they are
-not yet valid for this channel.
+two samples per 10 us baud, 1.499 km native cells; `ionline_drf/pp.slurm` runs
+decode, job assembly and the gated fits. Runs never span a beam change, and
+`INTEGRATION_S` gives one job per (UTC slot, beam) for beam-swinging
+experiments. Set `SYISR_RADAR_FREQUENCY_HZ` when the transmitter is not at
+430.2 MHz, `SYISR_MAX_ALTITUDE_KM` for the gate top, and link IRI tables into
+`OUT_ROOT/references` for NO+/O2+ below 500 km (H+ fraction fitted above).

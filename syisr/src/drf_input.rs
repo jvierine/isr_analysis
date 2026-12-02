@@ -103,6 +103,7 @@ pub fn read_cycle(root: &Path, start_unix: f64, end_unix: f64, cycle: u64) -> Re
     let mut runs: Vec<Run> = Vec::new();
     let mut current: Vec<Frame> = Vec::new();
     let mut last: Option<(u64, u64, u16)> = None; // pulse, spacing, phase
+    let mut beam: Option<(u16, u16)> = None; // azimuth, elevation (raw)
     let flush = |frames: &mut Vec<Frame>, runs: &mut Vec<Run>| {
         if frames.is_empty() {
             return;
@@ -135,12 +136,16 @@ pub fn read_cycle(root: &Path, start_unix: f64, end_unix: f64, cycle: u64) -> Re
         header.sample_rate_hz = OUTPUT_RATE;
         header.samples = n;
         let phase = header.little_code;
-        let consistent = match last {
-            None => true,
-            Some((p, spacing, ph)) => {
-                (phase as u64 == (ph as u64 + 1) % cycle) && (spacing == 0 || r.pulse - p == spacing)
-            }
-        };
+        // A run never spans a beam change (beam-swinging experiments).
+        let this_beam = (header.azimuth_raw, header.elevation_raw);
+        let consistent = beam.map_or(true, |b| b == this_beam)
+            && match last {
+                None => true,
+                Some((p, spacing, ph)) => {
+                    (phase as u64 == (ph as u64 + 1) % cycle) && (spacing == 0 || r.pulse - p == spacing)
+                }
+            };
+        beam = Some(this_beam);
         if !consistent {
             flush(&mut current, &mut runs);
             last = None;
