@@ -342,14 +342,20 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
     let all: Vec<_> = (0..blocks.len()).collect();
     let (observed, counts) = mean(&blocks, &all, m);
     // Lag products from gates whose native cells reach the decoder's flagged
-    // ground-clutter samples (plus its 10-sample margin) are excluded: a cell
-    // i uses samples 2i..2i+63. SYISR_KEEP_CLUTTER_GATES restores them.
+    // ground-clutter samples are excluded: a cell i uses samples 2i..2i+63.
+    // The margin past the last flagged sample is SYISR_CLUTTER_MARGIN samples
+    // (default 2, where the total power reaches its minimum on 2025-06-01).
+    // SYISR_KEEP_CLUTTER_GATES restores all gates.
+    let margin: usize = std::env::var("SYISR_CLUTTER_MARGIN")
+        .ok()
+        .map(|v| v.parse().expect("integer clutter margin"))
+        .unwrap_or(2);
     let clutter_cells = if std::env::var_os("SYISR_KEEP_CLUTTER_GATES").is_some() {
         0
     } else {
         dwells
             .iter()
-            .filter_map(|d| d.ground_samples.iter().max().map(|k| (k + 10) / 2 + 1))
+            .filter_map(|d| d.ground_samples.iter().max().map(|k| (k + margin) / 2 + 1))
             .max()
             .unwrap_or(0)
     };

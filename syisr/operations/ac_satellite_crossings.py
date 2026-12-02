@@ -74,6 +74,15 @@ def main():
     setup(azel,min(d['start'] for d in c['dwells']),max(d['end'] for d in c['dwells']))
     raw=Path(q.snapshot).read_bytes();records=json.loads(gzip.decompress(raw) if q.snapshot.endswith('.gz') else raw)
     records=[r for r in records if r.get('TLE_LINE1') and r.get('TLE_LINE2')]
+    # gp_history windows hold several epochs per object: keep the epoch nearest
+    # the middle of the campaign interval.
+    mid=0.5*(START+STOP);best={}
+    for r in records:
+        e=datetime.fromisoformat(r['EPOCH']).replace(tzinfo=timezone.utc).timestamp()
+        k=r['NORAD_CAT_ID']
+        if k not in best or abs(e-mid)<best[k][0]:best[k]=(abs(e-mid),r)
+    records=[v[1] for v in best.values()]
+    print('objects after epoch selection',len(records),flush=True)
     # Validate frame/sign conventions against independent Skyfield topocentric output.
     rec=records[0];sat=Satrec.twoline2rv(rec['TLE_LINE1'],rec['TLE_LINE2']);times=np.linspace(START,STOP,3)
     _,r,vr,az,el=observe(sat,times)

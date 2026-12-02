@@ -136,11 +136,12 @@ fn main() -> Result<()> {
     p.plot(db(&total), "total power");
     p.plot(db(&coherent), "coherent (stationary) power");
     p.plot(db(&floor), "noise expectation of the coherent estimate");
-    // Clutter support = flagged samples + 10-sample margin; a native gate cell i
-    // uses samples 2i .. 2i+63, so cells i <= (last support sample)/2 touch it.
+    // Excluded samples = flagged samples + SYISR_CLUTTER_MARGIN (default 2, as
+    // in syisr_joint); a native gate cell i uses samples 2i .. 2i+63.
+    let margin: usize = std::env::var("SYISR_CLUTTER_MARGIN").ok().map(|v| v.parse().expect("integer")).unwrap_or(2);
     if let Some(hi) = ground.last() {
-        let last = (*hi + 10).min(n - 1);
-        p.plot(vec![[delay_us[last], -30.], [delay_us[last], 70.]], "end of clutter samples (+10 margin)");
+        let last = (*hi + margin).min(n - 1);
+        p.plot(vec![[delay_us[last], -30.], [delay_us[last], 70.]], &format!("end of clutter samples (+{margin} margin)"));
         let clean_cell = last / 2 + 1;
         let x = (FIRST_S + 2. * clean_cell as f64 * SAMPLE_S) * 1e6;
         p.plot(vec![[x, -30.], [x, 70.]], "first gate cell clear of clutter samples");
