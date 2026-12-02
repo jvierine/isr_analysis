@@ -374,7 +374,13 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
     for (source, terms) in terms {
         let range = 667e-6 * 149896.229 + source as f64 * grid::NATIVE_RANGE_KM;
         let z = campaign::altitude(range, job.el);
-        let theory = Arc::new(Theory::from_beam(range, job.az, job.el, 500.)?);
+        let mut theory = Theory::from_beam(range, job.az, job.el, 500.)?;
+        if let Some(h) =
+            crate::iri_composition::heavy_fractions(root, 0.5 * (job.start + job.end), z)?
+        {
+            theory.heavy_ion_fractions = h;
+        }
+        let theory = Arc::new(theory);
         cells.push(Cell {
             theory,
             shape_density_m3: None,
