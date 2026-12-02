@@ -57,6 +57,9 @@ fn main() -> Result<()> {
     let jedges: Vec<f64> = j.dataset("altitude_edges_km")?.read_raw()?;
     let read = |n: &str| -> Result<Vec<f64>> { Ok(j.dataset(n)?.read_raw()?) };
     let (jne, jte, jti, jvi) = (read("ne_m3")?, read("te_k")?, read("ti_k")?, read("velocity_m_s")?);
+    // Fitted H+ fraction (fixed to zero at and below 500 km by the model).
+    let jh = read("h_fraction")?;
+    let jalt = read("altitude_km")?;
     let np = jt.len();
     let ngj = jedges.len() - 1;
 
@@ -344,11 +347,12 @@ fn main() -> Result<()> {
     }
     let ll = *lsel.last().unwrap();
     lye.push(lz[ll] + 0.5 * (lz[ll] - lz[lsel[lsel.len() - 2]]));
-    let quantities: [(&str, [f64; 2], ColorMap, Vec<f64>); 4] = [
+    let quantities: [(&str, [f64; 2], ColorMap, Vec<f64>); 5] = [
         (r"$\log_{10} N_e\;[\mathrm{m^{-3}}]$", [10., 12.5], ColorMap::storm(), vec![10., 11., 12.]),
         (r"$T_e\;[\mathrm{K}]$", [500., 4000.], ColorMap::storm(), vec![1000., 2000., 3000., 4000.]),
         (r"$T_i\;[\mathrm{K}]$", [500., 2500.], ColorMap::storm(), vec![500., 1500., 2500.]),
         (r"$v_i\;[\mathrm{m\,s^{-1}}]$", [-100., 100.], ColorMap::diverging(), vec![-100., 0., 100.]),
+        (r"$\mathrm{H^+}$ fraction", [0., 1.], ColorMap::storm(), vec![0., 0.5, 1.]),
     ];
     // Interior day ticks only, so neighbouring panels' edge labels cannot collide.
     let dticks: Vec<f64> = (1..ndays as i64).map(|i| i as f64).collect();
@@ -357,12 +361,16 @@ fn main() -> Result<()> {
         .map(|dd| format!(r"$\text{{{}}}$", DateTime::from_timestamp((t0 + LOCAL_S + dd * 86400.) as i64, 0).unwrap().format("%d %b")))
         .collect();
     let mut g3 = Figure::new(IntendedUse::ArticleWide);
-    g3.height_mm = 178.;
+    g3.height_mm = 220.;
     let (y0, hgt, gap) = (10., 31., 11.);
     for (k, (label, lim, cmap, cticks)) in quantities.into_iter().enumerate() {
         let scale = g3.scale(Scale::new(lim, Normalization::Linear, cmap)?);
         let y = y0 + k as f64 * (hgt + gap);
         for side in 0..2 {
+            // L2 has no H+ fraction: only the joint panel in that row.
+            if k == 4 && side == 0 {
+                continue;
+            }
             let (xe, cols, ye) = if side == 0 { (&lxe, &lcols, &lye) } else { (&jxe, &jcols, &jye) };
             let nrow = ye.len() - 1;
             let nc = cols.len();
@@ -373,10 +381,11 @@ fn main() -> Result<()> {
                     let v = if side == 0 {
                         let g = lsel[row];
                         let r = &l2[*i];
-                        [r.ne[g].log10(), r.te[g], r.ti[g], r.vi[g]][k]
+                        [r.ne[g].log10(), r.te[g], r.ti[g], r.vi[g], f64::NAN][k]
                     } else {
                         let ji = row * np + *i;
-                        [if jne[ji] > 0. { jne[ji].log10() } else { f64::NAN }, jte[ji], jti[ji], jvi[ji]][k]
+                        let h = if jalt[row] <= 500. { 0. } else { jh[ji] };
+                        [if jne[ji] > 0. { jne[ji].log10() } else { f64::NAN }, jte[ji], jti[ji], jvi[ji], h][k]
                     };
                     if v.is_finite() {
                         cells[row * nc + cc] = v.clamp(lim[0], lim[1]);
@@ -386,13 +395,13 @@ fn main() -> Result<()> {
             let mut ax = Axes::new(
                 [0., ndays],
                 [100., top],
-                if k == 3 { r"$\text{China local time (UTC+8)}$" } else { "" },
-                if side == 0 { r"$h\;[\mathrm{km}]$" } else { "" },
+                if (k == 3 && side == 0) || k == 4 { r"$\text{China local time (UTC+8)}$" } else { "" },
+                if side == 0 || k == 4 { r"$h\;[\mathrm{km}]$" } else { "" },
             );
             ax.xticks = dticks.clone();
             ax.xminor_ticks = (0..(2. * ndays) as i64).map(|i| i as f64 * 0.5 + 0.5).filter(|v| v.fract() != 0.).collect();
             ax.xticklabels = Some(dlabels.clone());
-            ax.yticks = if side == 0 { yt.clone() } else { vec![] };
+            ax.yticks = if side == 0 || k == 4 { yt.clone() } else { vec![] };
             let x = if side == 0 { 17. } else { 86. };
             let mut p = Panel::new(Rect::new(x, y, 64., hgt), ax);
             p.push(Layer::Pcolormesh(Field::new(xe.clone(), ye.clone(), cells, scale)?));
@@ -401,7 +410,7 @@ fn main() -> Result<()> {
         let mut bar = Colorbar::new(Rect::new(154., y, 2.5, hgt), scale, label, cticks);
         bar.horizontal = false;
         g3.colorbars.push(bar);
-        g3.labels.push(Label::new(format!(r"${})$", ["a", "b", "c", "d"][k]), 4., y - 2.));
+        g3.labels.push(Label::new(format!(r"${})$", ["a", "b", "c", "d", "e"][k]), 4., y - 2.));
     }
     g3.labels.push(Label::new(r"$\text{L2}$", 46., 4.));
     g3.labels.push(Label::new(r"$\text{joint full-profile inversion}$", 100., 4.));
