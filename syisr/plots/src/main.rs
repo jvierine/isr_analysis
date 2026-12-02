@@ -72,10 +72,22 @@ fn main() -> Result<()> {
         if std::env::var("SYISR_PLOT_BEAM").ok().is_some_and(|wanted|wanted!=format!("beam-az{azraw}-el{elraw}")){continue;}
         let top=profiles.iter().filter(|p|(p.job.az-az).abs()<0.001 && (p.job.el-el).abs()<0.001).filter_map(|p|p.altitude_edges_km.last().copied()).fold(1000.,f64::max);
         let top=(top/100.).round()*100.;
-        let grid = syisr_ac::grid::build(el, top);
-        let ng = grid.len();
-        let mut edges: Vec<_> = grid.iter().map(|g| g.lower_altitude_km).collect();
-        edges.push(grid.last().unwrap().upper_altitude_km);
+        // Gate edges: the 100 kHz campaign grid, or for other sample rates
+        // (200 kHz Digital RF fits) the edges stored in the beam's fits,
+        // which must then agree across all of its profiles.
+        let mut edges: Vec<f64> = {
+            let grid = syisr_ac::grid::build(el, top);
+            let mut e: Vec<_> = grid.iter().map(|g| g.lower_altitude_km).collect();
+            e.push(grid.last().unwrap().upper_altitude_km);
+            e
+        };
+        if let Some(p) = profiles.iter().find(|p| (p.job.az - az).abs() < 0.001 && (p.job.el - el).abs() < 0.001) {
+            if p.altitude_edges_km.len() != edges.len() || p.altitude_edges_km.iter().zip(&edges).any(|(a, b)| (a - b).abs() > 1e-8) {
+                edges = p.altitude_edges_km.clone();
+            }
+        }
+        let ng = edges.len() - 1;
+        let centre: Vec<f64> = edges.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
         let mut data = vec![vec![f64::NAN; ng * nt]; 6];
         let mut quality = vec![1u8; ng * nt];
         let mut optimizer_status=vec![0u8;nt];
@@ -228,7 +240,7 @@ fn main() -> Result<()> {
             if let Some(t)=threshold {
                 ensure!((t.len()==5 || t.len()==6) && t.iter().all(|v|v.is_finite() && *v>0.),"five or six positive thresholds: relative Ne,Ti,Te; absolute vi(m/s),H fraction, optional He fraction");
                 for (i,v) in shown.iter_mut().enumerate() {
-                    if q>=4 && grid[i/nt].altitude_km<=500. {continue;}
+                    if q>=4 && centre[i/nt]<=500. {continue;}
                     let half=(errors[2*q+1][i]-errors[2*q][i])*0.5;
                     let width=if q<3 {half/v.abs()} else {half};
                     if !width.is_finite() || width<0. || width>t[q.min(t.len()-1)] {*v=f64::NAN;mask[i]=1;}
