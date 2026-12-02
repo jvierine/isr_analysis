@@ -1,10 +1,11 @@
-//! ac_satellite_range CROSSINGS.h5 OUT.h5 MAX_SEPARATION_DEG CAMPAIGN_ROOT...
+//! ac_satellite_range CROSSINGS.h5 OUT.h5 MAX_SEPARATION_DEG MAX_CROSSINGS CAMPAIGN_ROOT...
 //!
 //! Range check of the alternating-code chain against catalogued satellites.
 //! CROSSINGS.h5 is written by operations/ac_satellite_crossings.py (SGP4
 //! predictions: utc_s, range_km, range_rate_km_s, separation_deg, beam az/el).
 //! For each predicted crossing within MAX_SEPARATION_DEG of a beam, the dwell of
-//! that beam containing the crossing is decoded through the production lag-
+//! that beam containing the crossing (the MAX_CROSSINGS smallest separations)
+//! is decoded through the production lag-
 //! product chain with the satellite screen disabled (SYISR_NO_SCREEN). In the
 //! complete code cycle containing the crossing, the target power per gate is
 //! the sum of |decoded lag product| over lags 2..12 (whole and half baud). The
@@ -31,7 +32,7 @@ fn read(f: &hdf5::File, n: &str) -> Result<Vec<f64>> {
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    ensure!(a.len() >= 5, "ac_satellite_range CROSSINGS.h5 OUT.h5 MAX_SEPARATION_DEG CAMPAIGN_ROOT...");
+    ensure!(a.len() >= 6, "ac_satellite_range CROSSINGS.h5 OUT.h5 MAX_SEPARATION_DEG MAX_CROSSINGS CAMPAIGN_ROOT...");
     std::env::set_var("SYISR_NO_SCREEN", "1");
     let cr = hdf5::File::open(&a[1])?;
     let t = read(&cr, "utc_s")?;
@@ -42,14 +43,15 @@ fn main() -> Result<()> {
     let bel = read(&cr, "beam_elevation_deg")?;
     let norad = read(&cr, "norad_id")?;
     let max_sep: f64 = a[3].parse()?;
-    let roots: Vec<&String> = a[4..].iter().collect();
+    let max_n: usize = a[4].parse()?;
+    let roots: Vec<&String> = a[5..].iter().collect();
     let campaigns: Vec<Campaign> = roots
         .iter()
         .map(|r| campaign::load(&Path::new(r).join("campaign.h5")))
         .collect::<Result<_>>()?;
     let codes = decode::phase(Path::new(&format!("{}/m32-reference.bc", roots[0])))?;
     // Candidate crossings inside a dwell of their beam, processed in parallel.
-    let candidates: Vec<(usize, &syisr_ac::campaign::Dwell)> = (0..t.len())
+    let mut candidates: Vec<(usize, &syisr_ac::campaign::Dwell)> = (0..t.len())
         .filter(|&i| sep[i] <= max_sep)
         .filter_map(|i| {
             campaigns
@@ -60,6 +62,8 @@ fn main() -> Result<()> {
         })
         .collect();
     eprintln!("{} crossings within {max_sep} deg fall inside a dwell of their beam", candidates.len());
+    candidates.sort_by(|x, y| sep[x.0].total_cmp(&sep[y.0]));
+    candidates.truncate(max_n);
     let mut rows: Vec<[f64; 12]> = candidates
         .par_iter()
         .filter_map(|&(i, d)| -> Option<[f64; 12]> {
