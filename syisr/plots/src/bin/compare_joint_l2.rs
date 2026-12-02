@@ -212,7 +212,9 @@ fn main() -> Result<()> {
         xe.push(xd(next.min(pt[c] + 720.)));
     }
     let nc = cols.len();
-    let top = 1000.;
+    // Display top: the joint fit extent, at most 1400 km.
+    let top = 1400f64.min(*jedges.last().unwrap()).max(1000.);
+    let yt: Vec<f64> = (1..).map(|k| 200. * k as f64).take_while(|z| *z <= top).collect();
     let gsel: Vec<usize> = (0..nr).filter(|&g| lz[g] >= 100. && lz[g] <= top && map[g].is_some()).collect();
     let mut ye = vec![];
     for (k, &g) in gsel.iter().enumerate() {
@@ -296,7 +298,7 @@ fn main() -> Result<()> {
         let mut ax = Axes::new(xlims[k], [100., top], xlabels[k], if k == 0 { r"$h\;[\mathrm{km}]$" } else { "" });
         ax.xticks = vec![xlims[k][0] / 2., 0., xlims[k][1] / 2.];
         // Shared altitude axis: tick labels only on the first panel.
-        ax.yticks = if k == 0 { vec![200., 400., 600., 800., 1000.] } else { vec![] };
+        ax.yticks = if k == 0 { yt.clone() } else { vec![] };
         let mut p = Panel::new(Rect::new(x0, 6., 32., 58.), ax);
         p.push(Layer::Line(Line::series(vec![[0., 100.], [0., top]], 2)));
         p.push(Layer::Line(Line::series(line(&q1), 1)));
@@ -332,7 +334,7 @@ fn main() -> Result<()> {
     let (jxe, jcols) = cols_of(&jt, tmax);
     let lt: Vec<f64> = l2.iter().map(|r| r.t).collect();
     let (lxe, lcols) = cols_of(&lt, tmax);
-    // Joint altitude cells up to 1000 km; L2 cells from gate centres (100-1000 km).
+    // Joint altitude cells up to the display top; L2 cells from gate centres.
     let jtop = jedges.iter().position(|z| *z >= top).map_or(ngj, |i| i);
     let jye: Vec<f64> = jedges[..=jtop].to_vec();
     let lsel: Vec<usize> = (0..nr).filter(|&g| lz[g] >= 100. && lz[g] <= top).collect();
@@ -390,7 +392,7 @@ fn main() -> Result<()> {
             ax.xticks = dticks.clone();
             ax.xminor_ticks = (0..(2. * ndays) as i64).map(|i| i as f64 * 0.5 + 0.5).filter(|v| v.fract() != 0.).collect();
             ax.xticklabels = Some(dlabels.clone());
-            ax.yticks = if side == 0 { vec![200., 400., 600., 800., 1000.] } else { vec![] };
+            ax.yticks = if side == 0 { yt.clone() } else { vec![] };
             let x = if side == 0 { 17. } else { 86. };
             let mut p = Panel::new(Rect::new(x, y, 64., hgt), ax);
             p.push(Layer::Pcolormesh(Field::new(xe.clone(), ye.clone(), cells, scale)?));
