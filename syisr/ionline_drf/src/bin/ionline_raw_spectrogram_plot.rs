@@ -6,7 +6,8 @@
 //! the white-noise shape predicted from the supplied receiver voltage FIR
 //! (taps on FIR_INTERVAL_S, aliased at the recording sample rate). Input is an
 //! `ionline_noise raw` product: `tail_spectrum_adu2` is the per-bin median over
-//! pulses / ln 2 of DC-removed tail periodograms. The DC bin is excluded.
+//! pulses / ln 2 of DC-removed tail periodograms. The DC bin is excluded from
+//! the averages; in the image it is drawn as the mean of its neighbours.
 //! Columns are the product's time bins (minutes or beam dwells); each cell
 //! extends to the next bin, so recording gaps are bridged by the previous bin.
 //! Frequency is baseband (receiver centred on the transmitter frequency).
@@ -99,11 +100,17 @@ fn main() -> Result<()> {
         .map(|i| freq[0] / 1e3 + (i as f64 - 0.5) * df)
         .collect();
     let mut cells = vec![f64::NAN; nf * nt];
+    // The DC bin (receiver offset removed per pulse) is drawn as the mean of its
+    // two neighbours so the image has no blank row; it stays excluded from the
+    // averages and the reported feature.
     for (c, r) in rel.iter().enumerate() {
         for j in 0..nf {
-            if !dc[j] {
-                cells[j * nt + c] = r[j].clamp(-3., 6.);
-            }
+            let v = if dc[j] && j > 0 && j + 1 < nf {
+                0.5 * (r[j - 1] + r[j + 1])
+            } else {
+                r[j]
+            };
+            cells[j * nt + c] = v.clamp(-3., 6.);
         }
     }
     let mut f = Figure::new(IntendedUse::ArticleWide);
