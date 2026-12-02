@@ -9,7 +9,8 @@
 //! are blank. Also writes the merged arrays to OUT_PREFIX.h5.
 //! SYISR_PLOT_BEAM selects fits whose file name contains it (e.g.
 //! `az65171_el16384`, one pointing direction); SYISR_PLOT_TOP_KM sets the top
-//! of the maps (default: fit top, at most 1000 km).
+//! of the maps (default: fit top, at most 1000 km); SYISR_PLOT_CELL_S draws
+//! each fit over its integration slot.
 include!("../glibc217.rs");
 use anyhow::{ensure, Result};
 use rustplotlib::*;
@@ -52,9 +53,20 @@ fn main() -> Result<()> {
     // Time edges: job windows; gaps become empty columns.
     let mut x = vec![];
     let mut cols: Vec<Option<usize>> = vec![];
+    // SYISR_PLOT_CELL_S: draw each fit over its whole integration slot
+    // (e.g. 1800 for per-beam 30 min jobs) instead of its dwell span.
+    let cell = std::env::var("SYISR_PLOT_CELL_S").ok().and_then(|v| v.parse::<f64>().ok());
     for (i, p) in profiles.iter().enumerate() {
-        let s = (p["job"]["start"].as_f64().unwrap() - t0) / 3600.;
-        let e = (p["job"]["end"].as_f64().unwrap() - t0) / 3600.;
+        let (mut ts, mut te) = (
+            p["job"]["start"].as_f64().unwrap(),
+            p["job"]["end"].as_f64().unwrap(),
+        );
+        if let Some(c) = cell {
+            ts = (ts / c).floor() * c;
+            te = ts + c;
+        }
+        let s = (ts - t0) / 3600.;
+        let e = (te - t0) / 3600.;
         if let Some(&last) = x.last() {
             if s > last + 1e-6 {
                 cols.push(None);
