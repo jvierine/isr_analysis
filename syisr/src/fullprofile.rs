@@ -242,7 +242,19 @@ fn load_baseline(root: &Path, job: &Job) -> Result<Profile> {
     let beam = job.id.split_once('_').map(|(_, b)| b).unwrap_or("");
     let window = (job.start as i64).div_euclid(1800) * 1800;
     let path = baseline_dir(root).join(format!("{window}_{beam}.h5"));
-    campaign::load(&path).map_err(|e| anyhow::anyhow!("no baseline fit for {} ({}): {e:#}", job.id, path.display()))
+    if let Ok(v) = campaign::load(&path) {
+        return Ok(v);
+    }
+    // Window fit missing: the same beam's fit in the previous or next window
+    // (starting values only when a per-beam gain table sets the calibration).
+    for w in [window - 1800, window + 1800] {
+        let p = baseline_dir(root).join(format!("{w}_{beam}.h5"));
+        if let Ok(v) = campaign::load(&p) {
+            eprintln!("JOINT {} baseline from adjacent window {}", job.id, p.display());
+            return Ok(v);
+        }
+    }
+    anyhow::bail!("no baseline fit for {} ({} or adjacent windows)", job.id, path.display())
 }
 /// Empirical density gain when this job's own L2 match failed (no matched L2
 /// record or fewer than three reference gates): the median gain of gated fits
@@ -303,7 +315,26 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
         None
     };
     let mut baseline: Profile = load_baseline(root, job)?;
-    let (gain, gain_error) = match baseline.calibration_gain {
+    // Per-beam constant gain (SYISR_GAIN_TABLE) replaces the per-profile L2
+    // match; baseline seed densities are rescaled to it.
+    let table = crate::gain_table::GainTable::from_env()?;
+    let fixed = match &table {
+        Some(t) => Some(t.lookup(job.az, job.el).ok_or_else(|| {
+            anyhow::anyhow!("no constant gain for beam az {:.2} el {:.2} in SYISR_GAIN_TABLE", job.az, job.el)
+        })?),
+        None => None,
+    };
+    let (gain, gain_error) = if let Some((g, e)) = fixed {
+        for gate in baseline.gates.iter_mut() {
+            gate.ne_m3 = match (baseline.calibration_gain, &gate.node) {
+                (Some(b), _) => gate.ne_m3.map(|n| n * g / b),
+                (None, Some(n)) => Some(g * n.power_adu2 * gate.range_km * gate.range_km),
+                (None, None) => gate.ne_m3,
+            };
+        }
+        (g, e)
+    } else {
+    match baseline.calibration_gain {
         Some(g) => (
             g,
             baseline.calibration_fractional_error.unwrap_or(0.15).max(0.15),
@@ -319,6 +350,7 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
             }
             (g, e)
         }
+    }
     };
     let dwells: Vec<ProductDwell> = job
         .dwells
