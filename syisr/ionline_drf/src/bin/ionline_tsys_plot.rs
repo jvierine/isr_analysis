@@ -3,7 +3,7 @@
 //! System temperature over time from an `ionline_noise fit` product: P/g with
 //! the night gain, the fit T_rx + T_sky and T_sky (GSM2016). Markers along the
 //! top flag samples where the Sun is within SUN_ANGLE_DEG of the vertical beam
-//! axis (zenith angle = 90 deg - solar elevation; vertical-beam products only).
+//! axis (stored sun_beam_angle_deg, else zenith angle = 90 deg - solar elevation).
 //! Lines break across gaps longer than 30 min. Without --ylim the temperature
 //! axis is 0 to 1.15 x min(max P/g, 1000 K). With --per-day one figure is
 //! written per UTC day (OUT_PREFIX_YYYYMMDD, hours on the time axis, days with
@@ -135,7 +135,11 @@ fn main() -> Result<()> {
         t: f.dataset("utc_unix_s")?.read_raw()?,
         tsys: f.dataset("system_temperature_k")?.read_raw()?,
         tsky: f.dataset("sky_temperature_k")?.read_raw()?,
-        sun: f.dataset("sun_elevation_deg")?.read_raw()?,
+        // Sun-beam angle when stored (any beam), else zenith angle (vertical beam).
+        sun: match f.dataset("sun_beam_angle_deg") {
+            Ok(ds) => ds.read_raw::<f64>()?.iter().map(|a| 90. - a).collect(),
+            Err(_) => f.dataset("sun_elevation_deg")?.read_raw()?,
+        },
         trx: f.group("night")?.attr("receiver_temperature_k")?.read_scalar()?,
     };
     ensure!(!d.t.is_empty(), "empty product");
