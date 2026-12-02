@@ -10,6 +10,7 @@ pub mod receiver_filter;
 pub mod native_receiver_response;
 pub mod fitting;
 pub mod iri_composition;
+pub mod h_time_spline;
 pub mod geomagnetic;
 pub mod reader;
 pub mod screen;

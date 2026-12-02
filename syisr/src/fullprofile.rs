@@ -553,6 +553,17 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
             }
         }
     }
+    // SYISR_H_SPLINE: shared H+ transition fixed to a time spline of the
+    // all-beam 30 min nodes (syisr_shared), evaluated at the job mid-time.
+    if let Some(path) = std::env::var_os("SYISR_H_SPLINE") {
+        ensure!(shape.is_some(), "SYISR_H_SPLINE requires SYISR_H_MODEL=iri_sigmoid");
+        let sp: crate::h_time_spline::HTimeSpline = campaign::load(Path::new(&path))?;
+        sp.validate()?;
+        let q = sp.at(0.5 * (job.start + job.end));
+        fixed.retain(|(i, _)| *i != 4 && *i != 10);
+        fixed.push((4, q[0]));
+        fixed.push((10, q[1]));
+    }
 
     // Optional Ti smoothness: second differences of log Ti between adjacent
     // spline controls with standard deviation SYISR_TI_ROUGHNESS (e.g. 0.03).
@@ -564,7 +575,8 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
                 coefficients: vec![(6 * (k - 1) + 1, 1.), (6 * k + 1, -2.), (6 * (k + 1) + 1, 1.)],
                 mean: 0.,
                 sigma,
-                delta: 0.,
+                // Large pseudo-Huber scale: Gaussian in practice (shared solver).
+                delta: 1e3,
             });
         }
     }
