@@ -6,7 +6,8 @@
 //! far-range end of the IPP, about 1.2-1.45 Mm slant range). Outputs: a) the
 //! spectrum against time, in dB relative to each interval's median over
 //! +-60 kHz; b) the average over all intervals with the decimated FIR noise
-//! shape predicted from processing.h5. Frequencies are relative to 430 MHz.
+//! shape predicted from processing.h5. Frequencies are relative to the channel
+//! centre (the transmitter frequency).
 include!("../glibc217.rs");
 use anyhow::{ensure, Result};
 use num_complex::Complex32;
@@ -114,6 +115,8 @@ fn main() -> Result<()> {
     let p = hdf5::File::open(root.join("processing.h5"))?;
     let taps = p.dataset("fir_taps")?.read_raw::<f64>()?;
     let fin: f64 = p.attr("input_sample_rate_hz")?.read_scalar()?;
+    let centre_mhz: f64 = p.attr("target_frequency_hz")?.read_scalar::<f64>()? / 1e6;
+    let flabel = format!(r"$f-{centre_mhz:.0}\,\mathrm{{MHz}}\;[\mathrm{{kHz}}]$");
     let h = taps.len() / 2;
     let resp = |f: f64| -> f64 {
         let w = 2. * std::f64::consts::PI * f / fin;
@@ -171,7 +174,7 @@ fn main() -> Result<()> {
             .with_data(&pred)
             .create("predicted_white_noise_psd_adu2_per_hz")?;
         out.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create("description")?.write_scalar(
-        &"End-of-IPP Hann periodograms (last 512 samples of each 200 kHz receive window). psd_adu2_per_hz is the per-bin median over pulses / ln 2 (robust); mean_periodogram_adu2_per_hz is the plain mean; frequency relative to 430 MHz. Predicted: decimated FIR power response for white input, scaled to the mean within +-60 kHz."
+        &"End-of-IPP Hann periodograms (last 512 samples of each 200 kHz receive window). psd_adu2_per_hz is the per-bin median over pulses / ln 2 (robust); mean_periodogram_adu2_per_hz is the plain mean; frequency relative to the channel centre (target_frequency_hz in processing.h5). Predicted: decimated FIR power response for white input, scaled to the mean within +-60 kHz."
             .parse::<hdf5::types::VarLenUnicode>()?,
     )?;
     }
@@ -219,7 +222,7 @@ fn main() -> Result<()> {
         [xe[0], xe[nt]],
         [-100., 100.],
         r"$\text{UTC}$",
-        r"$f-430\,\mathrm{MHz}\;[\mathrm{kHz}]$",
+        &flabel,
     );
     ax.xticks = ticks;
     ax.xminor_ticks = vec![];
@@ -251,7 +254,7 @@ fn main() -> Result<()> {
         Axes::new(
             [-100., 100.],
             [-4., 6.],
-            r"$f-430\,\mathrm{MHz}\;[\mathrm{kHz}]$",
+            &flabel,
             r"$\mathrm{relative\ PSD}\;[\mathrm{dB}]$",
         ),
     );
