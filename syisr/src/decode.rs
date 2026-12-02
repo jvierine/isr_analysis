@@ -214,7 +214,12 @@ pub fn decode_frames(
         "code phase sequence changed"
     );
     let x: Vec<C32> = frames.iter().flat_map(|f| f.iq.clone()).collect();
-    let (mask, summary) = screen_with(&x, np, n, codes, 4, layout.sample_period_s);
+    let (mut mask, summary) = screen_with(&x, np, n, codes, 4, layout.sample_period_s);
+    // Range checks against catalogued satellites need the hard-target echoes
+    // that the screen removes: SYISR_NO_SCREEN keeps every sample.
+    if std::env::var_os("SYISR_NO_SCREEN").is_some() {
+        mask.iter_mut().for_each(|m| *m = 0);
+    }
     let nc = np / nk;
     let mut noise = vec![C::default(); NL + 1];
     for l in 0..=NL {
