@@ -18,8 +18,8 @@ use rustplotlib::*;
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     ensure!(
-        a.len() == 5,
-        "NOISE_RAW.h5 RECEIVER_FIR.h5 FIR_INTERVAL_S OUT_PREFIX"
+        a.len() == 5 || a.len() == 6,
+        "NOISE_RAW.h5 RECEIVER_FIR.h5 FIR_INTERVAL_S OUT_PREFIX [NOISE_TEMPERATURE.h5]"
     );
     let h = hdf5::File::open(&a[1])?;
     let times: Vec<f64> = h.dataset("utc_unix_s")?.read_raw()?;
@@ -114,7 +114,7 @@ fn main() -> Result<()> {
         }
     }
     let mut f = Figure::new(IntendedUse::ArticleWide);
-    f.height_mm = 128.;
+    f.height_mm = if a.len() == 6 { 176. } else { 128. };
     let scale = f.scale(Scale::new(
         [-3., 6.],
         Normalization::Linear,
@@ -151,9 +151,9 @@ fn main() -> Result<()> {
         .collect();
     let flabel = r"$f-f_\mathrm{tx}\;[\mathrm{kHz}]$";
     let mut ax = Axes::new([xe[0], xe[nt]], [-half, half], r"$\text{UTC}$", flabel);
-    ax.xticks = ticks;
+    ax.xticks = ticks.clone();
     ax.xminor_ticks = vec![];
-    ax.xticklabels = Some(labels);
+    ax.xticklabels = Some(labels.clone());
     let mut pa = Panel::new(Rect::new(20., 8., 130., 50.), ax);
     pa.push(Layer::Pcolormesh(Field::new(
         xe.clone(),
@@ -193,6 +193,56 @@ fn main() -> Result<()> {
     f.panels.push(pb);
     f.labels.push(Label::new(r"$a)$", 6., 4.));
     f.labels.push(Label::new(r"$b)$", 6., 70.));
+    // Optional c): system temperature P/g and the night fit T_rx + T_sky
+    // (GSM2016) from `ionline_noise fit`, on the time axis of panel a.
+    if let Some(path) = a.get(5) {
+        let nt5 = hdf5::File::open(path)?;
+        let tt: Vec<f64> = nt5.dataset("utc_unix_s")?.read_raw()?;
+        let tsys: Vec<f64> = nt5.dataset("system_temperature_k")?.read_raw()?;
+        let tsky: Vec<f64> = nt5.dataset("sky_temperature_k")?.read_raw()?;
+        let trx: f64 = nt5.group("night")?.attr("receiver_temperature_k")?.read_scalar()?;
+        let hx: Vec<f64> = tt.iter().map(|t| (t - tday) / 3600.).collect();
+        let segs = |y: &dyn Fn(usize) -> f64| -> Vec<Vec<[f64; 2]>> {
+            let mut out: Vec<Vec<[f64; 2]>> = vec![vec![]];
+            for i in 0..tt.len() {
+                if i > 0 && tt[i] - tt[i - 1] > 1800. {
+                    out.push(vec![]);
+                }
+                out.last_mut().unwrap().push([hx[i], y(i)]);
+            }
+            out
+        };
+        // Capped so short solar-noon spikes do not compress the fit (they run off the top).
+        let ymax = tsys.iter().cloned().fold(0., f64::max).min(600.) * 1.15;
+        let mut ax = Axes::new([xe[0], xe[nt]], [0., ymax.max(400.)], r"$\text{UTC}$", r"$T\;[\mathrm{K}]$");
+        ax.xticks = ticks.clone();
+        ax.xminor_ticks = vec![];
+        ax.xticklabels = Some(labels.clone());
+        let mut pc = Panel::new(Rect::new(20., 126., 130., 36.), ax);
+        let curves: [(Box<dyn Fn(usize) -> f64>, String); 3] = [
+            (Box::new(|i| tsys[i]), r"$T_\mathrm{sys}=P/g$".to_string()),
+            (Box::new(|i| trx + tsky[i]), format!(r"$T_\mathrm{{rx}}+T_\mathrm{{sky}}$, $T_\mathrm{{rx}}={trx:.0}$\,K")),
+            (Box::new(|i| tsky[i]), r"$T_\mathrm{sky}$ (GSM2016)".to_string()),
+        ];
+        for (k, (y, label)) in curves.iter().enumerate() {
+            for (j, seg) in segs(y.as_ref()).into_iter().enumerate() {
+                if seg.is_empty() {
+                    continue;
+                }
+                let line = Line::series(seg, k);
+                if j == 0 {
+                    let key = line.legend(label.as_str());
+                    match &mut pc.legend {
+                        Some(l) => l.entries.push(key),
+                        None => pc.legend = Some(Legend::new(vec![key])),
+                    }
+                }
+                pc.push(Layer::Line(line));
+            }
+        }
+        f.panels.push(pc);
+        f.labels.push(Label::new(r"$c)$", 6., 122.));
+    }
     for ext in ["png", "svg"] {
         f.save(format!("{}.{ext}", a[4]))?;
     }
