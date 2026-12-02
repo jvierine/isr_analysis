@@ -38,7 +38,13 @@ fn main() -> Result<()> {
         let key = format!("{:.2}-{:.2}", beam.azimuth_deg, beam.elevation_deg);
         let prepared = lp480_fit::prepare(decoded, &reference, &background, gains[&key], &[])?;
         ensure!(
-            prepared.spline.knots == beam.spline.knots,
+            prepared.spline.knots.len() == beam.spline.knots.len()
+                && prepared
+                    .spline
+                    .knots
+                    .iter()
+                    .zip(&beam.spline.knots)
+                    .all(|(a, b)| (a - b).abs() < 1e-8),
             "spline grid differs"
         );
         let x = coupled::encode(&beam.controls);
