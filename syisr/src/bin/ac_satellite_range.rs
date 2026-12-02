@@ -17,6 +17,7 @@
 //! is at least two gates inside the window.
 include!("../glibc217.rs");
 use anyhow::{ensure, Context, Result};
+use rayon::prelude::*;
 use std::io::{BufReader, Seek, SeekFrom};
 use std::path::Path;
 use syisr_ac::{
@@ -47,17 +48,23 @@ fn main() -> Result<()> {
         .map(|r| campaign::load(&Path::new(r).join("campaign.h5")))
         .collect::<Result<_>>()?;
     let codes = decode::phase(Path::new(&format!("{}/m32-reference.bc", roots[0])))?;
-    let tmp = std::env::temp_dir().join(format!("ac-satellite-{}.h5", std::process::id()));
-    let mut rows: Vec<[f64; 12]> = vec![];
-    for i in 0..t.len() {
-        if sep[i] > max_sep {
-            continue;
-        }
-        let Some(d) = campaigns.iter().flat_map(|c| c.dwells.iter()).find(|d| {
-            (d.az - baz[i]).abs() < 0.05 && (d.el - bel[i]).abs() < 0.05 && d.start <= t[i] && t[i] <= d.end
-        }) else {
-            continue;
-        };
+    // Candidate crossings inside a dwell of their beam, processed in parallel.
+    let candidates: Vec<(usize, &syisr_ac::campaign::Dwell)> = (0..t.len())
+        .filter(|&i| sep[i] <= max_sep)
+        .filter_map(|i| {
+            campaigns
+                .iter()
+                .flat_map(|c| c.dwells.iter())
+                .find(|d| (d.az - baz[i]).abs() < 0.05 && (d.el - bel[i]).abs() < 0.05 && d.start <= t[i] && t[i] <= d.end)
+                .map(|d| (i, d))
+        })
+        .collect();
+    eprintln!("{} crossings within {max_sep} deg fall inside a dwell of their beam", candidates.len());
+    let mut rows: Vec<[f64; 12]> = candidates
+        .par_iter()
+        .filter_map(|&(i, d)| -> Option<[f64; 12]> {
+            let r: Result<Option<[f64; 12]>> = (|| {
+        let tmp = std::env::temp_dir().join(format!("ac-satellite-{}-{i}.h5", std::process::id()));
         let mut frames = vec![];
         for s in &d.spans {
             let mut f = BufReader::new(std::fs::File::open(&s.file)?);
@@ -66,19 +73,13 @@ fn main() -> Result<()> {
                 frames.push(syisr_ac::reader::read_frame(&mut f)?.context("EOF")?);
             }
         }
-        let p: ProductDwell = match decode::decode_frames(d, frames, &decode::Layout::ac_100khz(), &codes, &tmp, false) {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("crossing {} (NORAD {}): {e:#}", t[i], norad[i]);
-                continue;
-            }
-        };
+        let p: ProductDwell = decode::decode_frames(d, frames, &decode::Layout::ac_100khz(), &codes, &tmp, false)?;
         let _ = std::fs::remove_file(&tmp);
         let ng = p.heights.len();
         // Cycle containing the crossing; cycle length from consecutive starts.
         let dur = if p.cycle_time.len() > 1 { p.cycle_time[1] - p.cycle_time[0] } else { 1.365 };
         let Some(cy) = (0..p.cycles).find(|&c| p.cycle_time[c] <= t[i] && t[i] < p.cycle_time[c] + dur) else {
-            continue;
+            return Ok(None);
         };
         let mid = p.cycle_time[cy] + 0.5 * dur;
         let predicted = rng[i] + rr[i] * (mid - t[i]);
@@ -93,7 +94,7 @@ fn main() -> Result<()> {
         }
         let window: Vec<usize> = (0..ng).filter(|&g| (p.ranges[g] - predicted).abs() <= 45.).collect();
         if window.len() < 7 {
-            continue;
+            return Ok(None);
         }
         let k = *window.iter().max_by(|x, y| power[**x].total_cmp(&power[**y])).unwrap();
         let mut w: Vec<f64> = window.iter().map(|g| power[*g]).collect();
@@ -101,6 +102,9 @@ fn main() -> Result<()> {
         let background = w[w.len() / 2].max(1e-30);
         let snr_db = 10. * (power[k] / background).log10();
         let inside = k >= window[0] + 2 && k + 2 <= *window.last().unwrap();
+        if k == 0 || k + 1 >= ng {
+            return Ok(None);
+        }
         let (y0, y1, y2) = (power[k - 1], power[k], power[k + 1]);
         let den = y0 - 2. * y1 + y2;
         let frac = if den < 0. { (0.5 * (y0 - y2) / den).clamp(-0.5, 0.5) } else { 0. };
@@ -113,8 +117,18 @@ fn main() -> Result<()> {
             norad[i], mid, baz[i], bel[i], sep[i], predicted, measured, offset, 2. * offset / 299792.458 * 1e6, snr_db,
             if accepted { "accepted" } else { "rejected" }
         );
-        rows.push([norad[i], mid, baz[i], bel[i], sep[i], predicted, measured, offset, snr_db, f64::from(u8::from(accepted)), rr[i], d.id as f64]);
-    }
+        Ok(Some([norad[i], mid, baz[i], bel[i], sep[i], predicted, measured, offset, snr_db, f64::from(u8::from(accepted)), rr[i], d.id as f64]))
+            })();
+            match r {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("crossing {} (NORAD {}): {e:#}", t[i], norad[i]);
+                    None
+                }
+            }
+        })
+        .collect();
+    rows.sort_by(|x, y| x[1].total_cmp(&y[1]));
     ensure!(!rows.is_empty(), "no decodable crossings");
     let h = hdf5::File::create(&a[2])?;
     let names = [
