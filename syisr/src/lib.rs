@@ -12,6 +12,7 @@ pub mod fitting;
 pub mod iri_composition;
 pub mod h_time_spline;
 pub mod gain_table;
+pub mod tristatic;
 pub mod geomagnetic;
 pub mod reader;
 pub mod screen;
