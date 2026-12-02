@@ -1,0 +1,109 @@
+//! export_joint_beams OUT.h5 H_SPLINE.h5|none JOINT_ROOT...
+//!
+//! One HDF5 file with the full-profile (syisr_joint) fits of every beam from
+//! the given joint output roots (joint-fits/*.h5). One group per beam,
+//! `beam_az{AZ}_el{EL}` (header codes), holding arrays [gate, profile]:
+//! ne_m3, te_k, ti_k, velocity_m_s (toward radar positive), h_fraction, plus
+//! profile start/end UTC, gate altitude, slant range and altitude edges, the
+//! empirical density gain, and a per-profile convergence flag. Profiles of a
+//! beam must share one gate grid. If H_SPLINE.h5 is given, the shared H+ time
+//! spline nodes are stored in group `shared_h_spline`.
+include!("../glibc217.rs");
+use anyhow::{ensure, Context, Result};
+use std::collections::BTreeMap;
+use std::path::Path;
+use syisr_ac::{campaign, fitting::Profile, h_time_spline::HTimeSpline};
+
+fn main() -> Result<()> {
+    let a: Vec<String> = std::env::args().collect();
+    ensure!(a.len() >= 4, "export_joint_beams OUT.h5 H_SPLINE.h5|none JOINT_ROOT...");
+    let mut beams: BTreeMap<(i64, i64), Vec<(Profile, bool)>> = BTreeMap::new();
+    for root in &a[3..] {
+        let dir = Path::new(root).join("joint-fits");
+        for e in std::fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
+            let p = e?.path();
+            if p.extension().is_none_or(|x| x != "h5") {
+                continue;
+            }
+            let v: serde_json::Value = campaign::load(&p)?;
+            let converged = v["nominal_fit"]["status"].as_str().is_some_and(|s| s.starts_with("converged"));
+            let prof: Profile = serde_json::from_value(v)?;
+            let key = (
+                (prof.job.az * 65536. / 360.).round() as i64,
+                (prof.job.el * 65536. / 360.).round() as i64,
+            );
+            beams.entry(key).or_default().push((prof, converged));
+        }
+    }
+    ensure!(!beams.is_empty(), "no joint profiles");
+    let f = hdf5::File::create(&a[1])?;
+    let text = |g: &hdf5::Location, n: &str, v: &str| -> Result<()> {
+        g.new_attr::<hdf5::types::VarLenUnicode>()
+            .shape(())
+            .create(n)?
+            .write_scalar(&v.parse::<hdf5::types::VarLenUnicode>()?)?;
+        Ok(())
+    };
+    let mut total = 0;
+    for ((az, el), mut list) in beams {
+        list.sort_by(|x, y| x.0.job.start.total_cmp(&y.0.job.start));
+        list.dedup_by(|x, y| (x.0.job.start - y.0.job.start).abs() < 1.);
+        let edges = list[0].0.altitude_edges_km.clone();
+        let ng = list[0].0.gates.len();
+        list.retain(|(p, _)| {
+            p.gates.len() == ng
+                && p.altitude_edges_km.len() == edges.len()
+                && p.altitude_edges_km.iter().zip(&edges).all(|(x, y)| (x - y).abs() < 1e-6)
+        });
+        let np = list.len();
+        let g = f.create_group(&format!("beam_az{az}_el{el}"))?;
+        let w = |n: &str, v: &[f64]| -> Result<()> {
+            g.new_dataset_builder().with_data(v).create(n)?;
+            Ok(())
+        };
+        let w2 = |n: &str, v: &[f64]| -> Result<()> {
+            g.new_dataset::<f64>().shape((ng, np)).create(n)?.write_raw(v)?;
+            Ok(())
+        };
+        g.new_attr::<f64>().shape(()).create("azimuth_deg")?.write_scalar(&list[0].0.job.az)?;
+        g.new_attr::<f64>().shape(()).create("elevation_deg")?.write_scalar(&list[0].0.job.el)?;
+        w("profile_start_utc_unix_s", &list.iter().map(|x| x.0.job.start).collect::<Vec<_>>())?;
+        w("profile_end_utc_unix_s", &list.iter().map(|x| x.0.job.end).collect::<Vec<_>>())?;
+        w("altitude_km", &list[0].0.gates.iter().map(|x| x.altitude_km).collect::<Vec<_>>())?;
+        w("slant_range_km", &list[0].0.gates.iter().map(|x| x.range_km).collect::<Vec<_>>())?;
+        w("altitude_edges_km", &edges)?;
+        w("density_gain", &list.iter().map(|x| x.0.calibration_gain.unwrap_or(f64::NAN)).collect::<Vec<_>>())?;
+        w("converged", &list.iter().map(|x| f64::from(u8::from(x.1))).collect::<Vec<_>>())?;
+        let field = |sel: &dyn Fn(&syisr_ac::fitting::Gate) -> Option<f64>| -> Vec<f64> {
+            let mut out = vec![f64::NAN; ng * np];
+            for (k, (p, _)) in list.iter().enumerate() {
+                for (gi, gate) in p.gates.iter().enumerate() {
+                    if let Some(v) = sel(gate) {
+                        out[gi * np + k] = v;
+                    }
+                }
+            }
+            out
+        };
+        w2("ne_m3", &field(&|g| g.ne_m3))?;
+        w2("te_k", &field(&|g| g.node.as_ref().map(|n| n.te_k)))?;
+        w2("ti_k", &field(&|g| g.node.as_ref().map(|n| n.ti_k)))?;
+        w2("velocity_m_s", &field(&|g| g.node.as_ref().map(|n| n.velocity_m_s)))?;
+        w2("h_fraction", &field(&|g| {
+            g.node.as_ref().map(|n| if g.altitude_km <= 500. { 0. } else { n.h_fraction })
+        }))?;
+        total += np;
+        println!("beam az {:.1} el {:.1}: {np} profiles, {ng} gates", list[0].0.job.az, list[0].0.job.el);
+    }
+    if a[2] != "none" {
+        let s: HTimeSpline = campaign::load(Path::new(&a[2]))?;
+        let g = f.create_group("shared_h_spline")?;
+        g.new_dataset_builder().with_data(&s.utc_s).create("node_utc_unix_s")?;
+        g.new_dataset_builder().with_data(&s.q0).create("q0_normalized")?;
+        g.new_dataset_builder().with_data(&s.q1).create("q1_normalized")?;
+        text(&g, "description", &format!("Shared H+ sigmoid transition coordinates (h_transition normalized parameters) per 30 min window from all beams; natural cubic spline in time between nodes. {}", s.source))?;
+    }
+    text(&f, "description", "SYISR alternating-code full-profile inversion (syisr_joint), 2025 storm interval. Arrays [gate, profile] per beam group. Receiver delay 171 us corrected (satellite echoes). IRI NO+/O2+ below 500 km; H+ from a skew sigmoid in the IRI diffusive-height coordinate shared by all beams (30 min nodes, cubic spline in time), He+ zero; Ne, Te, Ti and velocity per beam visit. Velocity positive toward the radar. Nominal fits, no bootstrap intervals; density calibrated to L2 (empirical gain).")?;
+    println!("{total} profiles written");
+    Ok(())
+}
