@@ -1,8 +1,8 @@
 //! ionline_raw_spectrogram_plot NOISE_RAW.h5 RECEIVER_FIR.h5 FIR_INTERVAL_S OUT_PREFIX
 //!
 //! End-of-IPP spectrum of a narrowband raw recording, in the layout of
-//! `ionline_tail_spectrogram`: a) per-minute spectrum against time, dB relative
-//! to each minute's median over the inner 60% of the band; b) the average with
+//! `ionline_tail_spectrogram`: a) spectrum per time bin, dB relative to one
+//! reference for the whole period (median inner-60% band PSD over all bins); b) the average with
 //! the white-noise shape predicted from the supplied receiver voltage FIR
 //! (taps on FIR_INTERVAL_S, aliased at the recording sample rate). Input is an
 //! `ionline_noise raw` product: `tail_spectrum_adu2` is the per-bin median over
@@ -76,12 +76,17 @@ fn main() -> Result<()> {
         .map(|j| rows.iter().map(|r| r[j]).sum::<f64>() / nt as f64)
         .collect();
     let level = median(&mut band.iter().map(|&i| mean[i] / shape[i]).collect());
+    // One reference for the whole period (median over all time bins of the
+    // inner-band PSD), so broadband power changes with time remain visible.
+    let reference = median(
+        &mut rows
+            .iter()
+            .flat_map(|r| band.iter().map(move |&i| r[i]))
+            .collect(),
+    );
     let rel: Vec<Vec<f64>> = rows
         .iter()
-        .map(|r| {
-            let m = median(&mut band.iter().map(|&i| r[i]).collect());
-            r.iter().map(|v| 10. * (v / m).log10()).collect()
-        })
+        .map(|r| r.iter().map(|v| 10. * (v / reference).log10()).collect())
         .collect();
 
     // Figure, same layout as the Digital RF end-of-IPP spectrogram.
@@ -110,13 +115,13 @@ fn main() -> Result<()> {
             } else {
                 r[j]
             };
-            cells[j * nt + c] = v.clamp(-3., 6.);
+            cells[j * nt + c] = v.clamp(-2., 8.);
         }
     }
     let mut f = Figure::new(IntendedUse::ArticleWide);
     f.height_mm = if a.len() == 6 { 176. } else { 128. };
     let scale = f.scale(Scale::new(
-        [-3., 6.],
+        [-2., 8.],
         Normalization::Linear,
         ColorMap::storm(),
     )?);
@@ -165,8 +170,8 @@ fn main() -> Result<()> {
     let mut bar = Colorbar::new(
         Rect::new(154., 8., 2.5, 50.),
         scale,
-        r"$\mathrm{PSD}/\mathrm{median}\;[\mathrm{dB}]$",
-        vec![-3., 0., 3., 6.],
+        r"$\text{PSD relative to period median}\;[\mathrm{dB}]$",
+        vec![-2., 0., 2., 4., 6., 8.],
     );
     bar.horizontal = false;
     f.colorbars.push(bar);
