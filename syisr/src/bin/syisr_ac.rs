@@ -136,7 +136,10 @@ fn main() -> Result<()> {
                 .build_global()?;
             fs::create_dir_all(root.join("decoded"))?;
             fs::create_dir_all(root.join("decode-failures"))?;
-            c.dwells.par_iter().for_each(|d| {
+            // Only dwells used by some job (e.g. a beam-filtered campaign).
+            let needed: std::collections::HashSet<usize> =
+                c.jobs.iter().flat_map(|j| j.dwells.iter().copied()).collect();
+            c.dwells.par_iter().filter(|d| needed.contains(&d.id)).for_each(|d| {
                 let path = root.join("decoded").join(format!("{:06}.h5", d.id));
                 if path.exists() {
                     return;
