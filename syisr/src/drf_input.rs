@@ -74,7 +74,8 @@ pub struct Run {
     pub dwell: Dwell,
 }
 
-/// Read [start_unix, end_unix) and return the layout plus every consistent run.
+/// Read [start_unix, end_unix) and return the layout plus every consistent run,
+/// each with its DC offset removed (`remove_dc_offset`).
 pub fn read(root: &Path, start_unix: f64, end_unix: f64) -> Result<(Layout, Vec<Run>)> {
     read_cycle(root, start_unix, end_unix, 64)
 }
@@ -159,5 +160,77 @@ pub fn read_cycle(root: &Path, start_unix: f64, end_unix: f64, cycle: u64) -> Re
         current.push(Frame { header, iq: block });
     }
     flush(&mut current, &mut runs);
+    for run in &mut runs {
+        remove_dc_offset(&mut run.frames, DC_HALF_WIDTH_PULSES);
+    }
     Ok((layout, runs))
+}
+
+/// Half width (pulses) of the running mean used for DC-offset removal: 0.5 s.
+pub const DC_HALF_WIDTH_PULSES: usize = 50;
+
+/// Subtract a constant complex offset at the channel centre (observed
+/// 2026-12-02: phase-coherent from pulse to pulse within 0.05 Hz, equal at all
+/// ranges, about -23 dB of the noise). For each pulse the offset is the mean
+/// over all receive-window samples of the pulses within +-`half` of it in the
+/// same run. Incoherent scatter averages to zero over these alternating-code
+/// pulses, so the estimate removes the offset, not the ion line; its own noise
+/// is about 1/(samples x pulses) of the noise power.
+pub fn remove_dc_offset(frames: &mut [Frame], half: usize) {
+    let mut iq: Vec<&mut Vec<Complex32>> = frames.iter_mut().map(|f| &mut f.iq).collect();
+    subtract_running_mean(&mut iq, half);
+}
+
+fn subtract_running_mean(pulses: &mut [&mut Vec<Complex32>], half: usize) {
+    use num_complex::Complex64;
+    let np = pulses.len();
+    let means: Vec<Complex64> = pulses
+        .iter()
+        .map(|x| {
+            x.iter()
+                .map(|v| Complex64::new(v.re as f64, v.im as f64))
+                .sum::<Complex64>()
+                / x.len().max(1) as f64
+        })
+        .collect();
+    let mut prefix = vec![Complex64::default(); np + 1];
+    for p in 0..np {
+        prefix[p + 1] = prefix[p] + means[p];
+    }
+    for (p, x) in pulses.iter_mut().enumerate() {
+        let (lo, hi) = (p.saturating_sub(half), (p + half + 1).min(np));
+        let m = (prefix[hi] - prefix[lo]) / (hi - lo) as f64;
+        let m = Complex32::new(m.re as f32, m.im as f32);
+        for v in x.iter_mut() {
+            *v -= m;
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_mean_removes_offset_and_keeps_noise_power() {
+        let mut s = 12345u64;
+        let mut rnd = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((s >> 33) as f64 / (1u64 << 31) as f64 - 0.5) as f32
+        };
+        let offset = Complex32::new(0.03, -0.02);
+        let mut iq: Vec<Vec<Complex32>> = (0..200)
+            .map(|_| (0..1000).map(|_| Complex32::new(rnd(), rnd()) + offset).collect())
+            .collect();
+        let power = |x: &Vec<Vec<Complex32>>| x.iter().flatten().map(|v| v.norm_sqr()).sum::<f32>();
+        let mean = |x: &Vec<Vec<Complex32>>| {
+            x.iter().flatten().sum::<Complex32>() / (x.len() * x[0].len()) as f32
+        };
+        let noise = power(&iq) - (iq.len() * iq[0].len()) as f32 * offset.norm_sqr();
+        let mut refs: Vec<&mut Vec<Complex32>> = iq.iter_mut().collect();
+        subtract_running_mean(&mut refs, DC_HALF_WIDTH_PULSES);
+        assert!(mean(&iq).norm() < 1e-3);
+        assert!((power(&iq) - noise).abs() / noise < 0.01);
+    }
 }

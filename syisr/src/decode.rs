@@ -163,6 +163,11 @@ fn plan_layout(codes: &[Vec<f64>], el: f64, layout: &Layout) -> std::sync::Arc<P
         .get_or_init(|| Mutex::new(BTreeMap::new()))
         .lock()
         .unwrap();
+    // Keep only the current plan: at 200 kHz with a 1200 km top one plan is
+    // of order 1 GB, and beam-swinging runs visit many elevations per rank.
+    if !cache.contains_key(&key) {
+        cache.clear();
+    }
     cache
         .entry(key)
         .or_insert_with(|| Arc::new(make_plan(codes, el, layout)))
