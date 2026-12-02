@@ -310,9 +310,15 @@ fn main() -> Result<()> {
                 }
             }
         }
-        // Build campaign.h5 for `fit`: one job per window from its decoded dwells.
+        // Build campaign.h5 for `fit`. Without INTEGRATION_S: one job per decode
+        // window. With it: one job per (UTC slot of INTEGRATION_S, beam), id
+        // `{slot}_az{az_raw}_el{el_raw}` as in the raw-data campaigns.
         "assemble-drf" => {
-            ensure!(a.len() == 5, "assemble-drf ROOT DRF_ROOT PHASE_TABLE");
+            ensure!(
+                (5..=6).contains(&a.len()),
+                "assemble-drf ROOT DRF_ROOT PHASE_TABLE [INTEGRATION_S]"
+            );
+            let integration: Option<f64> = a.get(5).map(|v| v.parse()).transpose()?;
             let root = Path::new(&a[2]);
             let mut dwells = vec![];
             for e in fs::read_dir(root.join("decoded"))? {
@@ -324,17 +330,26 @@ fn main() -> Result<()> {
                 }
             }
             dwells.sort_by_key(|d| d.id);
+            let key = |d: &syisr_ac::campaign::Dwell| match integration {
+                None => format!("w{:06}", d.id / 16),
+                Some(s) => format!(
+                    "{}_az{}_el{}",
+                    (d.start / s).floor() as i64 * s as i64,
+                    d.az_raw,
+                    d.el_raw
+                ),
+            };
             let mut jobs: Vec<campaign::Job> = vec![];
             for d in &dwells {
-                let w = d.id / 16;
-                match jobs.last_mut() {
-                    Some(j) if j.id == format!("w{w:06}") => {
+                let id = key(d);
+                match jobs.iter_mut().find(|j| j.id == id) {
+                    Some(j) => {
                         j.dwells.push(d.id);
                         j.start = j.start.min(d.start);
                         j.end = j.end.max(d.end);
                     }
-                    _ => jobs.push(campaign::Job {
-                        id: format!("w{w:06}"),
+                    None => jobs.push(campaign::Job {
+                        id,
                         start: d.start,
                         end: d.end,
                         az: d.az,

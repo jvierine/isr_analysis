@@ -773,7 +773,7 @@ mod tests {
         let mut p = Problem {
             coordinate_priors: vec![],
             frequency_hz: f,
-            radar_frequency_hz: 430.2e6,
+            radar_frequency_hz: crate::theory::radar_frequency_hz(),
             shape_density_m3: 1e11,
             cells: vec![Cell {
                 theory,

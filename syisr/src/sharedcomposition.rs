@@ -674,7 +674,7 @@ mod tests {
                 delta: 1.5,
             }],
             frequency_hz: vec![-1., 0., 1.],
-            radar_frequency_hz: 430.2e6,
+            radar_frequency_hz: crate::theory::radar_frequency_hz(),
             shape_density_m3: 1e11,
             cells: vec![],
             products: vec![crate::coupled::Product {
@@ -833,7 +833,7 @@ mod physical_tests {
             let mut p = Problem {
                 coordinate_priors: vec![],
                 frequency_hz: f.clone(),
-                radar_frequency_hz: 430.2e6,
+                radar_frequency_hz: crate::theory::radar_frequency_hz(),
                 shape_density_m3: 1e11,
                 cells: vec![Cell {
                     theory,
@@ -1403,7 +1403,7 @@ mod lbfgs_prior_tests {
                 delta: 1.5,
             }],
             frequency_hz: vec![-1., 0., 1.],
-            radar_frequency_hz: 430.2e6,
+            radar_frequency_hz: crate::theory::radar_frequency_hz(),
             shape_density_m3: 1e11,
             cells: vec![],
             products: vec![],

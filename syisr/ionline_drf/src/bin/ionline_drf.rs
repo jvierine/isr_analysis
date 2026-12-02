@@ -1,4 +1,4 @@
-//! ionline_drf catalogue RAW_DIR OUT_ROOT RX_CENTER_HZ PREFIX...
+//! ionline_drf catalogue RAW_DIR OUT_ROOT RX_CENTER_HZ PREFIX...   (centre = header tx frequency)
 //! ionline_drf worker RAW_DIR OUT_ROOT           (SLURM_PROCID / SLURM_NTASKS)
 //! ionline_drf status OUT_ROOT
 include!("../glibc217.rs");
@@ -43,14 +43,16 @@ fn main() -> Result<()> {
                 .context("no readable recording file")?;
             let good = entries.iter().filter(|e| e.layout.is_some()).count();
             convert::write_catalogue(&entries, &raw_dir, &out.join("catalogue.h5"))?;
+            // The ion line is centred on the transmitter frequency of the
+            // recording (430 MHz in 2026-11; 432 MHz on 2026-12-02).
             let cfg = Config {
-                target_frequency_hz: 430e6,
+                target_frequency_hz: reference.tx_frequency_hz,
                 receiver_center_hz: rx,
                 input_rate_hz: reference.sample_rate_hz,
             };
             ensure!(
                 (cfg.shift_hz().abs() + 100e3) < reference.sample_rate_hz as f64 / 2.,
-                "430 MHz +-100 kHz is outside the receiver passband"
+                "transmitter frequency +-100 kHz is outside the receiver passband"
             );
             let provenance = format!(
                 "syisr-ionline-drf {} source commit {}",

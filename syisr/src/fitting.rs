@@ -147,7 +147,7 @@ fn make(theory: Arc<Theory>, ne: f64, kernel: &[Vec<C>], data: &[f64]) -> Proble
     Problem {
         coordinate_priors: vec![],
         frequency_hz: (0..nf).map(|j| -50000. + j as f64 * 500.).collect(),
-        radar_frequency_hz: 430.2e6,
+        radar_frequency_hz: crate::theory::radar_frequency_hz(),
         shape_density_m3: ne,
         cells: vec![Cell {
             theory,
