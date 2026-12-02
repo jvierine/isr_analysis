@@ -223,13 +223,34 @@ pub struct Prepared {
     pub(crate) reused_joint_seed: bool,
 }
 
+/// Directory of baseline (gated) fits: SYISR_BASELINE_ROOT/fits when set,
+/// else ROOT/fits.
+fn baseline_dir(root: &Path) -> std::path::PathBuf {
+    std::env::var_os("SYISR_BASELINE_ROOT")
+        .map(|r| Path::new(&r).join("fits"))
+        .unwrap_or_else(|| root.join("fits"))
+}
+/// Baseline fit for density gain and starting values: this job's own gated
+/// fit when present, else (SYISR_BASELINE_ROOT) the gated fit of the same beam
+/// for the 30 min window containing the job start. No separate gate-by-gate
+/// pass is then needed for per-visit jobs.
+fn load_baseline(root: &Path, job: &Job) -> Result<Profile> {
+    let own = root.join("fits").join(format!("{}.h5", job.id));
+    if own.exists() {
+        return campaign::load(&own);
+    }
+    let beam = job.id.split_once('_').map(|(_, b)| b).unwrap_or("");
+    let window = (job.start as i64).div_euclid(1800) * 1800;
+    let path = baseline_dir(root).join(format!("{window}_{beam}.h5"));
+    campaign::load(&path).map_err(|e| anyhow::anyhow!("no baseline fit for {} ({}): {e:#}", job.id, path.display()))
+}
 /// Empirical density gain when this job's own L2 match failed (no matched L2
 /// record or fewer than three reference gates): the median gain of gated fits
 /// of the same beam within +-1 h, with fractional error the larger of 0.25 and
 /// 1.4826 MAD of those gains. The density calibration is otherwise unchanged.
 fn neighbour_gain(root: &Path, job: &Job) -> Result<(f64, f64)> {
     let mut gains = vec![];
-    for e in std::fs::read_dir(root.join("fits"))? {
+    for e in std::fs::read_dir(baseline_dir(root))? {
         let p = e?.path();
         if p.extension().is_none_or(|x| x != "h5") {
             continue;
@@ -281,7 +302,7 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
     } else {
         None
     };
-    let mut baseline: Profile = campaign::load(&root.join("fits").join(format!("{}.h5", job.id)))?;
+    let mut baseline: Profile = load_baseline(root, job)?;
     let (gain, gain_error) = match baseline.calibration_gain {
         Some(g) => (
             g,
