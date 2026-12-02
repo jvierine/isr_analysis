@@ -281,13 +281,23 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
     } else {
         None
     };
-    let baseline: Profile = campaign::load(&root.join("fits").join(format!("{}.h5", job.id)))?;
+    let mut baseline: Profile = campaign::load(&root.join("fits").join(format!("{}.h5", job.id)))?;
     let (gain, gain_error) = match baseline.calibration_gain {
         Some(g) => (
             g,
             baseline.calibration_fractional_error.unwrap_or(0.15).max(0.15),
         ),
-        None => neighbour_gain(root, job)?,
+        None => {
+            let (g, e) = neighbour_gain(root, job)?;
+            // Seed densities for the uncalibrated gated fit: gain * power * r^2,
+            // without the spectral-mass factor (initial guess only).
+            for gate in baseline.gates.iter_mut() {
+                if let Some(n) = &gate.node {
+                    gate.ne_m3 = Some(g * n.power_adu2 * gate.range_km * gate.range_km);
+                }
+            }
+            (g, e)
+        }
     };
     let dwells: Vec<ProductDwell> = job
         .dwells
