@@ -109,7 +109,10 @@ fn main() -> Result<()> {
             complete += 1;
             optimizer_status[t]=if p.gates.iter().any(|g|g.flags.iter().any(|f|f=="data_stable_gradient_pending")){2}else if p.gates.iter().any(|g|g.flags.iter().any(|f|f=="joint_optimizer_not_converged")){3}else{1};
             for d in &p.source_dwells {
-                last_exposure = last_exposure.max(c.dwells[*d].end);
+                // Dwell ids are positions for raw campaigns, window*16+run for DRF.
+                if let Some(w) = c.dwells.iter().find(|w| w.id == *d) {
+                    last_exposure = last_exposure.max(w.end);
+                }
             }
             for (k, g) in p.gates.iter().enumerate() {
                 let idx = k * nt + t;
