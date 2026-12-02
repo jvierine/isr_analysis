@@ -191,12 +191,38 @@ impl Problem {
         Ok(s.into_iter().map(|v| v * n.power_adu2 / integral).collect())
     }
     pub fn evaluate(&self, x: &V<f64>, derivatives: bool) -> Result<(V<f64>, M<f64>)> {
-        self.evaluate_backend(
+        let (r, j) = self.evaluate_backend(
             x,
             derivatives,
             std::env::var_os("SYISR_FAST_JOINT").is_some(),
             std::env::var_os("SYISR_AUTODIFF_JOINT").is_some(),
-        )
+        )?;
+        Ok(self.append_priors(x, r, j, derivatives))
+    }
+    /// Gaussian linear coordinate priors as extra residual rows,
+    /// (sum_i c_i x_i - mean) / sigma; `delta` is not used here. Problems
+    /// without priors are unchanged.
+    fn append_priors(&self, x: &V<f64>, r: V<f64>, j: M<f64>, derivatives: bool) -> (V<f64>, M<f64>) {
+        if self.coordinate_priors.is_empty() {
+            return (r, j);
+        }
+        let (n, np) = (r.len(), self.coordinate_priors.len());
+        let mut r2 = V::zeros(n + np);
+        r2.rows_mut(0, n).copy_from(&r);
+        for (k, p) in self.coordinate_priors.iter().enumerate() {
+            r2[n + k] = (p.coefficients.iter().map(|(i, c)| x[*i] * c).sum::<f64>() - p.mean) / p.sigma;
+        }
+        if !derivatives || j.nrows() != n {
+            return (r2, j);
+        }
+        let mut j2 = M::zeros(n + np, j.ncols());
+        j2.rows_mut(0, n).copy_from(&j);
+        for (k, p) in self.coordinate_priors.iter().enumerate() {
+            for (i, c) in &p.coefficients {
+                j2[(n + k, *i)] += c / p.sigma;
+            }
+        }
+        (r2, j2)
     }
     /// Exact physical model with reference or checked analytic/batched derivatives.
     pub fn evaluate_mode(

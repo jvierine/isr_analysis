@@ -24,6 +24,40 @@ impl Spline {
         knots.extend([top; 4]);
         Self { knots }
     }
+    /// Coarser topside breakpoints: 15 km up to 350 km, widening linearly to
+    /// 150 km at 1000 km, then 150 km steps to `top` (at most 2000 km).
+    pub fn coarse_topside_to(top: f64) -> Self {
+        assert!((1000.0..=2000.0).contains(&top));
+        let mut breaks = vec![100.];
+        let mut z = 100f64;
+        while z < top {
+            let step = if z <= 350. {
+                15.
+            } else if z <= 1000. {
+                15. + 135. * ((z - 350.) / 650.)
+            } else {
+                150.
+            };
+            z = (z + step).min(top);
+            if top - z < 0.3 * step && z < top {
+                z = top;
+            }
+            breaks.push(z);
+        }
+        let mut knots = vec![100.; 4];
+        knots.extend(breaks[1..breaks.len() - 1].iter());
+        knots.extend([top; 4]);
+        Self { knots }
+    }
+    /// The joint-fit model spline: `SYISR_SPLINE_TOPSIDE=coarse` selects
+    /// `coarse_topside_to`, otherwise `adaptive_to`.
+    pub fn model_to(top: f64) -> Self {
+        if std::env::var("SYISR_SPLINE_TOPSIDE").ok().as_deref() == Some("coarse") {
+            Self::coarse_topside_to(top)
+        } else {
+            Self::adaptive_to(top)
+        }
+    }
     /// Keep every second breakpoint: twice the original local knot spacing.
     /// The final interval may be truncated at the fixed domain endpoint.
     pub fn doubled_spacing(&self) -> Self {

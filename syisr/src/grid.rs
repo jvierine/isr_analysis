@@ -32,7 +32,18 @@ pub fn target_width_native(z: f64, elevation: f64, native_range_km: f64) -> f64 
     native * (1. + (q2 - 1.) * t) * ((6371. + z) / 6771.).powi(2)
 }
 pub fn build(elevation: f64, top: f64) -> Vec<GateBin> {
-    build_layout(elevation, top, 667e-6, 1e-5, 635)
+    build_layout(elevation, top, ac_first_sample_delay_s(), 1e-5, 635)
+}
+/// Effective delay of the first 100 kHz AC receive sample from transmission:
+/// the nominal 667 us gate front minus a receiver/system delay
+/// `SYISR_RANGE_DELAY_US` (positive when echoes are recorded late; default 0).
+pub fn ac_first_sample_delay_s() -> f64 {
+    let d = std::env::var("SYISR_RANGE_DELAY_US")
+        .ok()
+        .map(|s| s.parse::<f64>().expect("numeric range delay in us"))
+        .unwrap_or(0.);
+    assert!(d.abs() < 200., "range delay correction out of range");
+    667e-6 - d * 1e-6
 }
 /// Gate geometry for two samples per baud: native cell `i` starts at sample
 /// `2i`, which is `first_sample_delay_s` after transmission; one baud cell is
@@ -136,8 +147,8 @@ pub fn maximum_altitude_km() -> f64 {
         .map(|s| s.parse::<f64>().expect("numeric maximum altitude"))
         .unwrap_or(1000.);
     assert!(
-        (1000.0..=1300.0).contains(&z),
-        "supported fit extent is 1000 to 1300 km"
+        (1000.0..=1500.0).contains(&z),
+        "supported fit extent is 1000 to 1500 km"
     );
     z
 }
