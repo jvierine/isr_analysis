@@ -68,7 +68,10 @@ pub fn build_layout(
     let mut out = vec![];
     while i < end {
         let mut count = 1usize;
-        if z[i] > 400. {
+        // SYISR_NATIVE_GATES: one native cell per gate at all altitudes
+        // (range checks); the decode plan cache keys on the layout only, so
+        // set it for the whole process.
+        if z[i] > 400. && std::env::var_os("SYISR_NATIVE_GATES").is_none() {
             for _ in 0..5 {
                 let center = (z[i] + z[(i + count - 1).min(end - 1)]) / 2.;
                 let native = edges[(i + count).min(end)] - edges[i];

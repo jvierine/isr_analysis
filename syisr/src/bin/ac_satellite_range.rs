@@ -7,14 +7,15 @@
 //! that beam containing the crossing (the MAX_CROSSINGS smallest separations)
 //! is decoded through the production lag-
 //! product chain with the satellite screen disabled (SYISR_NO_SCREEN). In the
-//! complete code cycle containing the crossing, the target power per gate is
+//! complete code cycle containing the crossing (native 3 km gates at all
+//! altitudes, SYISR_NATIVE_GATES; fit extent 1500 km), the target power per gate is
 //! the sum of |decoded lag product| over lags 2..12 (whole and half baud). The
-//! peak native gate within +-45 km of the predicted range, refined by a
+//! peak native gate within +-100 km of the predicted range, refined by a
 //! three-point parabola in slant range, is the measured range. The predicted
 //! range is evaluated at the cycle midpoint using the predicted range rate.
 //! Offset = measured - predicted slant range; the implied receiver delay is
 //! 2 offset / c (positive: echoes recorded late). A crossing is accepted when
-//! the peak exceeds the median of the +-45 km window by 15 dB and the peak gate
+//! the peak exceeds the median of the +-100 km window by 15 dB and the peak gate
 //! is at least two gates inside the window.
 include!("../glibc217.rs");
 use anyhow::{ensure, Context, Result};
@@ -34,6 +35,8 @@ fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     ensure!(a.len() >= 6, "ac_satellite_range CROSSINGS.h5 OUT.h5 MAX_SEPARATION_DEG MAX_CROSSINGS CAMPAIGN_ROOT...");
     std::env::set_var("SYISR_NO_SCREEN", "1");
+    std::env::set_var("SYISR_NATIVE_GATES", "1");
+    std::env::set_var("SYISR_MAX_ALTITUDE_KM", "1500");
     let cr = hdf5::File::open(&a[1])?;
     let t = read(&cr, "utc_s")?;
     let rng = read(&cr, "range_km")?;
@@ -96,7 +99,7 @@ fn main() -> Result<()> {
                 }
             }
         }
-        let window: Vec<usize> = (0..ng).filter(|&g| (p.ranges[g] - predicted).abs() <= 45.).collect();
+        let window: Vec<usize> = (0..ng).filter(|&g| (p.ranges[g] - predicted).abs() <= 100.).collect();
         if window.len() < 7 {
             return Ok(None);
         }
@@ -159,7 +162,7 @@ fn main() -> Result<()> {
         );
     }
     h.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create("method")?.write_scalar(
-        &"Production AC lag-product decoding with the screen disabled; per gate sum of |lag product| over lags 2..12 in the code cycle containing the predicted crossing; three-point parabolic peak in slant range within +-45 km of the SGP4 prediction (at cycle midpoint, linear in range rate); accepted if peak >= 15 dB above the window median and >= 2 gates inside the window. Slant ranges use the decoder gate geometry (gate front 667 us minus SYISR_RANGE_DELAY_US)."
+        &"Production AC lag-product decoding with the screen disabled; per gate sum of |lag product| over lags 2..12 in the code cycle containing the predicted crossing; three-point parabolic peak in slant range within +-100 km of the SGP4 prediction (at cycle midpoint, linear in range rate); accepted if peak >= 15 dB above the window median and >= 2 gates inside the window. Slant ranges use the decoder gate geometry (gate front 667 us minus SYISR_RANGE_DELAY_US)."
             .parse::<hdf5::types::VarLenUnicode>()?,
     )?;
     Ok(())
