@@ -4,8 +4,12 @@
 //! ion-line channel: relative electron density, Te, Ti and line-of-sight
 //! velocity. Density is uncalibrated, Ne_rel = P r^2 (1 + Te/Ti) from the fitted
 //! power (no Debye/composition correction, no absolute calibration), shown as
-//! log10 relative to the map's 99th percentile. Gates without a converged node
+//! log10 relative to the map's 99th percentile, and the fitted H+ fraction
+//! (zero below 500 km by model construction). Gates without a converged node
 //! are blank. Also writes the merged arrays to OUT_PREFIX.h5.
+//! SYISR_PLOT_BEAM selects fits whose file name contains it (e.g.
+//! `az65171_el16384`, one pointing direction); SYISR_PLOT_TOP_KM sets the top
+//! of the maps (default: fit top, at most 1000 km).
 include!("../glibc217.rs");
 use anyhow::{ensure, Result};
 use rustplotlib::*;
@@ -18,12 +22,16 @@ fn main() -> Result<()> {
         "PP_ROOT OUT_PREFIX [NOISE_TEMPERATURE.h5]"
     );
     let tsys_path = a.get(3).cloned();
-    let npanels = if tsys_path.is_some() { 5 } else { 4 };
+    let npanels = if tsys_path.is_some() { 6 } else { 5 };
+    let beam = std::env::var("SYISR_PLOT_BEAM").ok();
     let root = std::path::Path::new(&a[1]);
     let mut profiles: Vec<Value> = vec![];
     for e in std::fs::read_dir(root.join("fits"))? {
         let p = e?.path();
-        if p.extension().is_some_and(|x| x == "h5") {
+        let wanted = beam
+            .as_ref()
+            .map_or(true, |b| p.file_name().unwrap().to_string_lossy().contains(b.as_str()));
+        if p.extension().is_some_and(|x| x == "h5") && wanted {
             let f = hdf5::File::open(&p)?;
             profiles.push(serde_json::from_slice(
                 &f.dataset("json_utf8")?.read_raw::<u8>()?,
@@ -59,7 +67,8 @@ fn main() -> Result<()> {
         x.push(e.max(s + 1e-3));
     }
     let nx = cols.len();
-    let mut fields = vec![vec![f64::NAN; ng * nx]; 4];
+    let mut fields = vec![vec![f64::NAN; ng * nx]; 5];
+    let mut hf = vec![f64::NAN; nt * ng];
     let (mut ne, mut te, mut ti, mut vi) = (
         vec![f64::NAN; nt * ng],
         vec![f64::NAN; nt * ng],
@@ -84,6 +93,7 @@ fn main() -> Result<()> {
             te[i * ng + g] = tte;
             ti[i * ng + g] = tti;
             vi[i * ng + g] = node["velocity_m_s"].as_f64().unwrap();
+            hf[i * ng + g] = node["h_fraction"].as_f64().unwrap_or(f64::NAN);
         }
     }
     let mut sorted: Vec<f64> = ne
@@ -101,6 +111,7 @@ fn main() -> Result<()> {
             fields[1][g * nx + c] = te[k];
             fields[2][g * nx + c] = ti[k];
             fields[3][g * nx + c] = vi[k];
+            fields[4][g * nx + c] = hf[k];
         }
     }
     let day = |h: f64| {
@@ -122,6 +133,7 @@ fn main() -> Result<()> {
         vec![500., 1500., 2500., 3500.],
         vec![500., 1500., 2500.],
         vec![-200., 0., 200.],
+        vec![0., 0.5, 1.],
     ];
     let specs = [
         (
@@ -148,8 +160,18 @@ fn main() -> Result<()> {
             ColorMap::diverging(),
             r"$v_i\;[\mathrm{m/s}]$",
         ),
+        (
+            [0., 1.],
+            Normalization::Linear,
+            ColorMap::storm(),
+            r"$\mathrm{H}^+$ fraction",
+        ),
     ];
-    let top = edges[ng].min(1000.);
+    let top = std::env::var("SYISR_PLOT_TOP_KM")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(1000.)
+        .min(edges[ng]);
     // Clock-time ticks every 3 h; midnight ticks carry the date.
     let time_ticks = |ax: &mut Axes| {
         let first = (x[0] / 3.).ceil() as i64 * 3;
@@ -172,7 +194,15 @@ fn main() -> Result<()> {
         ax.xminor_ticks = vec![];
         ax.xticklabels = Some(labels);
     };
-    let utc_label = format!(r"$\text{{UTC, {}}}$", span);
+    let (az, el) = (
+        profiles[0]["job"]["az"].as_f64().unwrap(),
+        profiles[0]["job"]["el"].as_f64().unwrap(),
+    );
+    let utc_label = if beam.is_some() {
+        format!(r"$\text{{UTC, {}; azimuth }}{:.0}^\circ\text{{, elevation }}{:.0}^\circ$", span, az, el)
+    } else {
+        format!(r"$\text{{UTC, {}}}$", span)
+    };
     for (k, (lim, norm, map, label)) in specs.into_iter().enumerate() {
         let scale = f.scale(Scale::new(lim, norm, map)?);
         let rect = Rect::new(20., 6. + k as f64 * 40., 130., 28.);
@@ -237,7 +267,7 @@ fn main() -> Result<()> {
             r"$T\;[\mathrm{K}]$",
         );
         time_ticks(&mut ax);
-        let mut panel = Panel::new(Rect::new(20., 6. + 4. * 40., 130., 28.), ax);
+        let mut panel = Panel::new(Rect::new(20., 6. + 5. * 40., 130., 28.), ax);
         for (series, (y, label)) in [
             (&tsys, r"$T_\mathrm{sys}$"),
             (&tsky, r"$T_\mathrm{sky}$ (GSM2016)"),
@@ -295,6 +325,7 @@ fn main() -> Result<()> {
         ("te_k", &te),
         ("ti_k", &ti),
         ("velocity_m_s", &vi),
+        ("h_fraction", &hf),
     ] {
         h.new_dataset::<f64>()
             .shape((nt, ng))
@@ -302,7 +333,7 @@ fn main() -> Result<()> {
             .write_raw(v)?;
     }
     h.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create("description")?.write_scalar(
-        &"Gated AC fits of the 200 kHz 430 MHz ion-line channel (10 us bauds, 5 us lags). ne_relative = fitted power * range^2 * (1 + Te/Ti), uncalibrated. Velocity sign: toward-radar positive as in the AC fitter. Conditional on the O/H model; below 200 km molecular ions omitted."
+        &"Gated AC fits of the 200 kHz ion-line channel centred on the transmitter frequency (5 us samples). ne_relative = fitted power * range^2 * (1 + Te/Ti), uncalibrated. Velocity sign: toward-radar positive as in the AC fitter. Conditional on the composition model: IRI NO+/O2+ below 500 km when the run has IRI references, fitted H+ fraction above 500 km."
             .parse::<hdf5::types::VarLenUnicode>()?,
     )?;
     println!("{nt} profiles, {ng} gates");
