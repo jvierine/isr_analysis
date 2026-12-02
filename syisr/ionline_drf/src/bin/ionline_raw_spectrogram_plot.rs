@@ -213,7 +213,7 @@ fn main() -> Result<()> {
             out
         };
         // Capped so short solar-noon spikes do not compress the fit (they run off the top).
-        let ymax = tsys.iter().cloned().fold(0., f64::max).min(600.) * 1.15;
+        let ymax = tsys.iter().cloned().fold(0., f64::max).min(1000.) * 1.15;
         let mut ax = Axes::new([xe[0], xe[nt]], [0., ymax.max(400.)], r"$\text{UTC}$", r"$T\;[\mathrm{K}]$");
         ax.xticks = ticks.clone();
         ax.xminor_ticks = vec![];
