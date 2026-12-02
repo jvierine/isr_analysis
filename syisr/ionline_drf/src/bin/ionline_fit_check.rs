@@ -141,11 +141,9 @@ fn main() -> Result<()> {
                 None => pnl.legend = Some(Legend::new(vec![key])),
             }
         }
-        if std::env::var("NOLEG_AB").is_ok() {
-            fig.panels[panel].legend = None;
-        } else if let Some(l) = fig.panels[panel].legend.as_mut() {
-            l.position = LegendPosition::UpperRight;
-        }
+        // The data fill panels a and b; the altitude key is a note below
+        // the figure instead of a legend.
+        fig.panels[panel].legend = None;
     }
     // c) systematic residual against lag, 200-450 km, all converged gates.
     let mut re: Vec<Vec<f64>> = vec![vec![]; NL];
@@ -240,14 +238,16 @@ fn main() -> Result<()> {
         (ids[2], LegendPosition::UpperRight),
         (ids[3], LegendPosition::LowerRight),
     ] {
-        if std::env::var("NOLEG_CD").is_ok() {
+        // Panel c is filled by the quartile bands; its curves are named in
+        // the panel title instead.
+        if std::env::var("NOLEG_CD").is_ok() || i == ids[2] {
             fig.panels[i].legend = None;
         }
         if let Some(l) = fig.panels[i].legend.as_mut() {
             l.position = pos;
         }
     }
-    titles.push("200-450 km, fits within 4 h of a".into());
+    titles.push("200-450 km; real solid, imag. dashed".into());
     titles.push("all fits".into());
     for (k, l) in ["a", "b", "c", "d"].iter().enumerate() {
         let r = fig.panels[ids[k]].rect;
@@ -255,6 +255,14 @@ fn main() -> Result<()> {
         fig.labels
             .push(Label::new(text, r.x + 22., (r.y - 4.).max(4.)));
     }
+    // Extend the figure below the grid for the one-line key.
+    let bottom = fig.height_mm + 2.;
+    fig.height_mm += 7.;
+    fig.labels.push(Label::new(
+        r"$\text{a, b: 200 km solid, 300 km dashed, 400 km dotted, 500 km dash-dot; circles: data}$",
+        88.5, // centred on the 177 mm figure
+        bottom,
+    ));
     for ext in ["png", "svg"] {
         fig.save(format!("{}.{ext}", a[4]))?;
     }
