@@ -18,7 +18,9 @@ pub struct Term {
     /// Optional proportional-kernel identity and weight, for exact lag reuse.
     pub reuse: Option<(usize, f64)>,
     pub measurement: usize,
-    pub kernel: Vec<C>,
+    /// Shared, read-only response kernel: identical kernels (e.g. native gates at
+    /// the same lag and source offset) point to one allocation.
+    pub kernel: Arc<[C]>,
 }
 pub struct Cell {
     pub theory: Arc<Theory>,

@@ -10,6 +10,7 @@ const ME: f64 = 9.1093837139e-31;
 const AMU: f64 = 1.66053906892e-27;
 const E: f64 = 1.602176634e-19;
 const EPS: f64 = 8.8541878188e-12;
+#[derive(Clone)]
 pub struct Theory {
     pub f: Vec<f64>,
     pub k: f64,
@@ -21,7 +22,8 @@ pub struct Theory {
     pub electron_magnetized: bool,
     pub include_electron_fluctuations: bool,
     near_perpendicular: Option<(f64, f64)>,
-    eg: Vec<Vec<C>>,
+    /// Magnetized electron response table; shared between Theory copies.
+    eg: std::sync::Arc<Vec<Vec<C>>>,
     temps: Vec<f64>,
     cache_step_hz: f64,
     cache_half: usize,
@@ -146,7 +148,7 @@ impl Theory {
             electron_magnetized: true,
             include_electron_fluctuations: true,
             near_perpendicular: Some((nu, width)),
-            eg: vec![],
+            eg: std::sync::Arc::new(vec![]),
             temps: vec![],
             cache_step_hz: 1.,
             cache_half: 0,
@@ -234,7 +236,7 @@ impl Theory {
             electron_magnetized: true,
             include_electron_fluctuations: true,
             near_perpendicular: None,
-            eg,
+            eg: std::sync::Arc::new(eg),
             temps,
             cache_step_hz,
             cache_half,

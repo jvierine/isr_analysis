@@ -415,6 +415,24 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
     let gategrid = grid::build(job.el, grid::maximum_altitude_km());
     ensure!(gategrid.len() == ng, "grid differs from measured products");
     let mut terms: BTreeMap<i32, Vec<Term>> = BTreeMap::new();
+    // Bit-identical kernels (native gates at the same lag and source offset,
+    // equal wide-gate shapes) share one allocation.
+    let mut interned: std::collections::HashMap<u64, Vec<Arc<[C]>>> = Default::default();
+    let mut intern = |v: &[C]| -> Arc<[C]> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for z in v {
+            z.re.to_bits().hash(&mut h);
+            z.im.to_bits().hash(&mut h);
+        }
+        let bucket = interned.entry(h.finish()).or_default();
+        if let Some(a) = bucket.iter().find(|a| a.len() == v.len() && a.iter().zip(v).all(|(x, y)| x.re.to_bits() == y.re.to_bits() && x.im.to_bits() == y.im.to_bits())) {
+            return a.clone();
+        }
+        let a: Arc<[C]> = v.into();
+        bucket.push(a.clone());
+        a
+    };
     for (g, bin) in gategrid.iter().enumerate() {
         let mut kernels: BTreeMap<i32, Vec<C>> = BTreeMap::new();
         for lag in 0..NL {
@@ -442,7 +460,7 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
                 terms.entry(*source).or_default().push(Term {
                     reuse: None,
                     measurement: g * NL + lag,
-                    kernel: kernel.clone(),
+                    kernel: intern(kernel),
                 });
             }
         }
@@ -458,10 +476,18 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
         terms.len(),
         spline.count()
     );
+    // Magnetized-electron tables depend on field and aspect, which change
+    // negligibly over a few cells: one base Theory per 15 km range bucket,
+    // cloned per cell (the table is shared), with per-cell composition.
+    let mut theory_bucket: BTreeMap<i64, Theory> = BTreeMap::new();
     for (source, terms) in terms {
         let range = grid::ac_first_sample_delay_s() * 149896.229 + source as f64 * grid::NATIVE_RANGE_KM;
         let z = campaign::altitude(range, job.el);
-        let mut theory = Theory::from_beam(range, job.az, job.el, 500.)?;
+        let bucket = (range / 15.).round() as i64;
+        if !theory_bucket.contains_key(&bucket) {
+            theory_bucket.insert(bucket, Theory::from_beam(bucket as f64 * 15., job.az, job.el, 500.)?);
+        }
+        let mut theory = theory_bucket[&bucket].clone();
         if let Some(h) =
             crate::iri_composition::heavy_fractions(root, 0.5 * (job.start + job.end), z)?
         {
