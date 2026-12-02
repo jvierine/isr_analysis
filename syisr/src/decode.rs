@@ -27,7 +27,7 @@ impl Layout {
         Self {
             samples: 1334,
             sample_period_s: 1e-5,
-            first_sample_delay_s: 667e-6,
+            first_sample_delay_s: crate::grid::ac_first_sample_delay_s(),
             quiet: (1200, 1250),
         }
     }

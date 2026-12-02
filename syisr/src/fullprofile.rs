@@ -102,6 +102,10 @@ fn sample(
         o_fraction: 1. - h - he,
     }
 }
+/// SYISR_NO_HELIUM set (any value): He+ fixed to zero in the H/O sigmoid model.
+fn no_helium() -> bool {
+    std::env::var_os("SYISR_NO_HELIUM").is_some()
+}
 fn set_composition_seed(shape: &crate::h_transition::Shape, prior: &Profile, nodes: &mut [Node]) {
     let mut best = (
         f64::INFINITY,
@@ -125,7 +129,11 @@ fn set_composition_seed(shape: &crate::h_transition::Shape, prior: &Profile, nod
             }
         }
     }
-    let he = crate::h_transition::helium_encode(0.05, 850., 150.);
+    let he = if no_helium() {
+        [0.; 3]
+    } else {
+        crate::h_transition::helium_encode(0.05, 850., 150.)
+    };
     for (i, n) in nodes.iter_mut().enumerate() {
         n.h_fraction = if i < 2 { best.1[i] } else { 0. };
         n.he_fraction = (1. - n.h_fraction) * if (2..5).contains(&i) { he[i - 2] } else { 0. };
@@ -215,25 +223,72 @@ pub struct Prepared {
     pub(crate) reused_joint_seed: bool,
 }
 
+/// Empirical density gain when this job's own L2 match failed (no matched L2
+/// record or fewer than three reference gates): the median gain of gated fits
+/// of the same beam within +-1 h, with fractional error the larger of 0.25 and
+/// 1.4826 MAD of those gains. The density calibration is otherwise unchanged.
+fn neighbour_gain(root: &Path, job: &Job) -> Result<(f64, f64)> {
+    let mut gains = vec![];
+    for e in std::fs::read_dir(root.join("fits"))? {
+        let p = e?.path();
+        if p.extension().is_none_or(|x| x != "h5") {
+            continue;
+        }
+        let Ok(v) = campaign::load::<Profile>(&p) else { continue };
+        if (v.job.az - job.az).abs() > 0.01
+            || (v.job.el - job.el).abs() > 0.01
+            || (v.job.start - job.start).abs() > 3600.
+        {
+            continue;
+        }
+        if let Some(g) = v.calibration_gain {
+            gains.push(g);
+        }
+    }
+    anyhow::ensure!(
+        gains.len() >= 2,
+        "No empirical density gain for this profile or its neighbours"
+    );
+    gains.sort_by(|a, b| a.total_cmp(b));
+    let g = gains[gains.len() / 2];
+    let mut dev: Vec<f64> = gains.iter().map(|x| (x / g - 1.).abs()).collect();
+    dev.sort_by(|a, b| a.total_cmp(b));
+    let err = (1.4826 * dev[dev.len() / 2]).max(0.25);
+    eprintln!(
+        "JOINT {} density gain from {} neighbouring fits (+-1 h): {g:.4e}, fractional error {err:.2}",
+        job.id,
+        gains.len()
+    );
+    Ok((g, err))
+}
 pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Result<Prepared> {
     let shape = if std::env::var("SYISR_H_MODEL").ok().as_deref() == Some("iri_sigmoid") {
-        let dir = std::env::var_os("SYISR_H_SHAPE_ROOT")
-            .ok_or_else(|| anyhow::anyhow!("IRI shape root required"))?;
-        let v: crate::h_transition::Shape =
-            campaign::load(&Path::new(&dir).join(format!("{}.h5", job.id)))?;
+        // Per-job shape files, else the campaign's 30 min IRI reference table
+        // (the same IRI Ti/g diffusive-height coordinate as the LP480 inversion).
+        let v: crate::h_transition::Shape = match std::env::var_os("SYISR_H_SHAPE_ROOT") {
+            Some(dir) => campaign::load(&Path::new(&dir).join(format!("{}.h5", job.id)))?,
+            None => {
+                let slot = ((0.5 * (job.start + job.end)) as i64).div_euclid(1800) * 1800;
+                let r: crate::lp480_fit::Reference = campaign::load(
+                    &root.join("references").join(format!("{slot}.h5")),
+                )
+                .map_err(|e| anyhow::anyhow!("IRI shape: no SYISR_H_SHAPE_ROOT and no reference table: {e:#}"))?;
+                r.shape
+            }
+        };
         v.validate()?;
         Some(Arc::new(v))
     } else {
         None
     };
     let baseline: Profile = campaign::load(&root.join("fits").join(format!("{}.h5", job.id)))?;
-    let gain = baseline
-        .calibration_gain
-        .ok_or_else(|| anyhow::anyhow!("No empirical density gain for this profile"))?;
-    let gain_error = baseline
-        .calibration_fractional_error
-        .unwrap_or(0.15)
-        .max(0.15);
+    let (gain, gain_error) = match baseline.calibration_gain {
+        Some(g) => (
+            g,
+            baseline.calibration_fractional_error.unwrap_or(0.15).max(0.15),
+        ),
+        None => neighbour_gain(root, job)?,
+    };
     let dwells: Vec<ProductDwell> = job
         .dwells
         .iter()
@@ -286,15 +341,31 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
     );
     let all: Vec<_> = (0..blocks.len()).collect();
     let (observed, counts) = mean(&blocks, &all, m);
+    // Lag products from gates whose native cells reach the decoder's flagged
+    // ground-clutter samples (plus its 10-sample margin) are excluded: a cell
+    // i uses samples 2i..2i+63. SYISR_KEEP_CLUTTER_GATES restores them.
+    let clutter_cells = if std::env::var_os("SYISR_KEEP_CLUTTER_GATES").is_some() {
+        0
+    } else {
+        dwells
+            .iter()
+            .filter_map(|d| d.ground_samples.iter().max().map(|k| (k + 10) / 2 + 1))
+            .max()
+            .unwrap_or(0)
+    };
+    let clutter_grid = grid::build(job.el, grid::maximum_altitude_km());
     let mut products = vec![];
     for j in 0..m {
+        let clutter = clutter_grid
+            .get(j / NL)
+            .is_some_and(|g| g.native_cells.first().is_some_and(|c| *c < clutter_cells));
         let vals: Vec<_> = blocks
             .iter()
             .filter(|b| b.count[j] >= 2)
             .map(|b| b.sum[j] / b.count[j] as f64)
             .collect();
         let mut sd = [1e30; 2];
-        if counts[j] >= 8 && vals.len() >= 6 {
+        if !clutter && counts[j] >= 8 && vals.len() >= 6 {
             for k in 0..2 {
                 let mu = if k == 0 {
                     observed[j].re
@@ -335,7 +406,7 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
             for (j, w) in bin.native_cells.iter().zip(&bin.weights) {
                 for d in ac_range::FIRST..=ac_range::LAST {
                     let source = *j as i32 + d;
-                    let r = 667e-6 * 149896.229 + source as f64 * grid::NATIVE_RANGE_KM;
+                    let r = grid::ac_first_sample_delay_s() * 149896.229 + source as f64 * grid::NATIVE_RANGE_KM;
                     if r < 10. {
                         continue;
                     }
@@ -360,7 +431,7 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
             }
         }
     }
-    let spline = Spline::adaptive_to(grid::maximum_altitude_km());
+    let spline = Spline::model_to(grid::maximum_altitude_km());
     let h_spline = spline.doubled_spacing();
     let h_controls = h_spline.controls();
     let controls = spline.controls();
@@ -372,7 +443,7 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
         spline.count()
     );
     for (source, terms) in terms {
-        let range = 667e-6 * 149896.229 + source as f64 * grid::NATIVE_RANGE_KM;
+        let range = grid::ac_first_sample_delay_s() * 149896.229 + source as f64 * grid::NATIVE_RANGE_KM;
         let z = campaign::altitude(range, job.el);
         let mut theory = Theory::from_beam(range, job.az, job.el, 500.)?;
         if let Some(h) =
@@ -454,7 +525,9 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
             if k >= 2 {
                 fixed.push((6 * k + 4, 0.));
             }
-            if k < 2 || k >= 5 {
+            // He coordinates live in slots 2..4; SYISR_NO_HELIUM fixes them at
+            // zero amplitude (no He+ anywhere).
+            if k < 2 || k >= 5 || no_helium() {
                 fixed.push((6 * k + 5, 0.));
             }
         } else {
@@ -465,8 +538,22 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
         }
     }
 
+    // Optional Ti smoothness: second differences of log Ti between adjacent
+    // spline controls with standard deviation SYISR_TI_ROUGHNESS (e.g. 0.03).
+    let mut coordinate_priors = vec![];
+    if let Some(sigma) = std::env::var("SYISR_TI_ROUGHNESS").ok().map(|v| v.parse::<f64>().expect("numeric Ti roughness")) {
+        ensure!(sigma > 0. && sigma.is_finite(), "Ti roughness must be positive");
+        for k in 1..controls.len().saturating_sub(1) {
+            coordinate_priors.push(crate::coupled::CoordinatePrior {
+                coefficients: vec![(6 * (k - 1) + 1, 1.), (6 * k + 1, -2.), (6 * (k + 1) + 1, 1.)],
+                mean: 0.,
+                sigma,
+                delta: 0.,
+            });
+        }
+    }
     let problem = Problem {
-        coordinate_priors: vec![],
+        coordinate_priors,
         frequency_hz: freq,
         radar_frequency_hz: 430.2e6,
         shape_density_m3: 1e11,
