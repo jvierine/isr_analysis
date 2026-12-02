@@ -1,5 +1,5 @@
 //! tristatic calibrate OUT.h5 STEER REMOTE_ROOT...
-//! tristatic fit OUT.h5 STEER DELAYS SANYA_ROOT JOINT_ROOT DZ_ROOT WC_ROOT [HALF_WINDOW_KM] [MAX_LAG]
+//! tristatic fit OUT.h5 STEER DELAYS SANYA_ROOT JOINT_ROOT DZ_ROOT WC_ROOT [SEARCH_KM] [MAX_LAG] [FRAC]
 //!
 //! Sanya-Danzhou-Wenchang analysis of the alternating-code storm data.
 //! Remote roots are `syisr_ac` index/decode products of Danzhou or Wenchang
@@ -15,10 +15,16 @@
 //! half-path 250-800 km) and D = (2 r_peak - path)/c.
 //!
 //! fit: per Sanya dwell with both remote dwells at the same time, the decoded
-//! lag products of the three sites near the common volume (remote gates within
-//! HALF_WINDOW_KM of the delay-corrected common-volume half-path, default 9;
-//! the Sanya gate containing the mean common-volume transmit range), averaged
-//! over gates; standard errors from the complete-cycle scatter. One Maxwellian
+//! lag products of the three sites over the full common-volume echo, averaged
+//! over gates; standard errors from the complete-cycle scatter. A remote
+//! site's window is the contiguous run of gates around the echo peak, searched
+//! within SEARCH_KM (default 40) of the delay-corrected predicted half-path,
+//! whose 3-gate smoothed lag 1-3 power stays at or above FRAC (default 0.25)
+//! of that peak. Each window maps to a transmit-range interval on the Sanya
+//! beam (bistatic path 2r - cD); Sanya uses its gates over the union of the
+//! two intervals. The scattering geometry of a site is evaluated at the
+//! power-weighted transmit-range centroid of its window. The remote raw
+//! delay equals Sanya's (HPLA memo 93: 0 us relative delay at both sites). One Maxwellian
 //! O+/H+ plasma is fitted to all three ACFs (lags 1..MAX_LAG, default 40):
 //! isotropic Ti and Te, a 3-D ion velocity, and one free amplitude per site.
 //! Ne and the H+ fraction are fixed from the Sanya full-profile fit at the
@@ -103,6 +109,34 @@ fn lag_products(p: &ProductDwell, gates: &[usize], nl: usize) -> Option<(Vec<C>,
         se[l] = [(a / (n - 1) as f64 / n as f64).sqrt(), (b / (n - 1) as f64 / n as f64).sqrt()];
     }
     Some((mean, se))
+}
+/// Contiguous echo window: (gates, power-weighted half-path, peak power over noise).
+fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Option<(Vec<usize>, f64, f64)> {
+    let (ng, nc) = (p.ranges.len(), p.cycles);
+    if nc < 4 { return None; }
+    let mut pw = vec![0.; ng];
+    for g in 0..ng {
+        for c in 0..nc {
+            for l in 0..3 {
+                let i = c * ng * NL + g * NL + l;
+                if p.valid[i] { pw[g] += p.values[i][0]; }
+            }
+        }
+    }
+    let noise = p.noise.get(1).map(|v| v[0]).unwrap_or(1.).abs() * (3 * nc) as f64;
+    let sm: Vec<f64> = (0..ng).map(|g| {
+        let (a, b) = (g.saturating_sub(1), (g + 2).min(ng));
+        pw[a..b].iter().sum::<f64>() / (b - a) as f64
+    }).collect();
+    let pk = (0..ng).filter(|&g| (p.ranges[g] - centre).abs() <= search).max_by(|&a, &b| sm[a].total_cmp(&sm[b]))?;
+    if sm[pk] <= 0. { return None; }
+    let (mut lo, mut hi) = (pk, pk);
+    while lo > 0 && sm[lo - 1] >= frac * sm[pk] { lo -= 1; }
+    while hi + 1 < ng && sm[hi + 1] >= frac * sm[pk] { hi += 1; }
+    let gates: Vec<usize> = (lo..=hi).collect();
+    let w: f64 = gates.iter().map(|&g| pw[g].max(0.)).sum();
+    let r = gates.iter().map(|&g| pw[g].max(0.) * p.ranges[g]).sum::<f64>() / w.max(1e-300);
+    Some((gates, r, sm[pk] / noise))
 }
 fn load_remote(root: &str) -> Result<(Campaign, Site)> {
     Ok((campaign::load(&Path::new(root).join("campaign.h5"))?, station(root)?))
@@ -271,7 +305,7 @@ fn lm(sites: &[Site3], mut x: Vec<f64>, h: f64, ne: f64, nl: usize) -> (Vec<f64>
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &str, remotes: [&str; 2], half_window: f64, nl: usize) -> Result<()> {
+fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &str, remotes: [&str; 2], search: f64, nl: usize, frac: f64) -> Result<()> {
     let sc: Campaign = campaign::load(&Path::new(sanya_root).join("campaign.h5"))?;
     let rem: Vec<(Campaign, Site)> = remotes.iter().map(|r| load_remote(r)).collect::<Result<_>>()?;
     // Remote dwells with transmit beams.
@@ -289,22 +323,28 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
         let res = (|| -> Result<Vec<f64>> {
             let mid = 0.5 * (d.start + d.end);
             let mut sites = vec![];
+            let mut span = (f64::INFINITY, f64::NEG_INFINITY);
             let mut cv = vec![];
             let mut extra = vec![];
             for (s, (list, (_, site))) in rdw.iter().zip(&rem).enumerate() {
                 let (rd, (taz, tel)) = list.iter().filter(|(r, _)| r.start < d.end && r.end > d.start)
                     .max_by(|a, b| a.0.pulses.cmp(&b.0.pulses)).ok_or_else(|| anyhow!("no remote dwell"))?;
                 ensure!((taz - d.az).abs() < 0.1 && (tel - d.el).abs() < 0.1, "remote beam mismatch");
-                let (t, _, miss) = tri::crossing((&SANYA, *taz, *tel), (site, rd.az, rd.el), steer)?;
-                let p = tri::point(&SANYA, *taz, *tel, steer, t);
-                let path = tri::path_km(&SANYA, *taz, *tel, steer, t, site);
+                let (t_x, _, miss) = tri::crossing((&SANYA, *taz, *tel), (site, rd.az, rd.el), steer)?;
+                let path = tri::path_km(&SANYA, *taz, *tel, steer, t_x, site);
                 let half = 0.5 * (path + CKM_US * delays[s]);
                 let prod: ProductDwell = campaign::load(&decoded(remotes[s], rd.id))?;
-                let gates: Vec<usize> = (0..prod.ranges.len()).filter(|&g| (prod.ranges[g] - half).abs() <= half_window).collect();
+                let (gates, r_c, peak_snr) = signal_window(&prod, half, search, frac).ok_or_else(|| anyhow!("no remote echo"))?;
+                let tx_of = |r: f64| tri::range_for_path(&SANYA, *taz, *tel, steer, 2. * r - CKM_US * delays[s], site);
+                let (t_lo, t_hi) = (tx_of(prod.ranges[gates[0]])?, tx_of(prod.ranges[*gates.last().unwrap()])?);
+                span = (span.0.min(t_lo), span.1.max(t_hi));
+                let t = tx_of(r_c)?;
+                let p = tri::point(&SANYA, *taz, *tel, steer, t);
                 let (data, se) = lag_products(&prod, &gates, nl).ok_or_else(|| anyhow!("remote lag products"))?;
                 let sct = tri::scatter(&p, &SANYA, site, FREQ, YEAR)?;
                 cv.push(t);
-                extra.extend([t, tri::altitude_km(&p), miss, sct.k, sct.aspect_deg, sct.bistatic_angle_deg, sct.k_enu[0], sct.k_enu[1], sct.k_enu[2]]);
+                extra.extend([t, tri::altitude_km(&p), miss, sct.k, sct.aspect_deg, sct.bistatic_angle_deg, sct.k_enu[0], sct.k_enu[1], sct.k_enu[2],
+                    t_x, t_lo, t_hi, gates.len() as f64, peak_snr]);
                 sites.push((s as u8, sct, data, se));
             }
             let t_cv = cv.iter().sum::<f64>() / cv.len() as f64;
@@ -312,8 +352,11 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
             let z_cv = tri::altitude_km(&p);
             // Sanya gate and lag products at the common volume.
             let sp: ProductDwell = campaign::load(&Path::new(sanya_root).join("decoded").join(format!("{:06}.h5", d.id)))?;
-            let g = (0..sp.ranges.len()).min_by(|&a, &b| (sp.ranges[a] - t_cv).abs().total_cmp(&(sp.ranges[b] - t_cv).abs())).unwrap();
-            let (sdata, sse) = lag_products(&sp, &[g], nl).ok_or_else(|| anyhow!("Sanya lag products"))?;
+            let mut sg: Vec<usize> = (0..sp.ranges.len()).filter(|&g| sp.ranges[g] >= span.0 && sp.ranges[g] <= span.1).collect();
+            if sg.is_empty() {
+                sg.push((0..sp.ranges.len()).min_by(|&a, &b| (sp.ranges[a] - t_cv).abs().total_cmp(&(sp.ranges[b] - t_cv).abs())).unwrap());
+            }
+            let (sdata, sse) = lag_products(&sp, &sg, nl).ok_or_else(|| anyhow!("Sanya lag products"))?;
             let ssct = tri::scatter(&p, &SANYA, &SANYA, FREQ, YEAR)?;
             // Ne and H+ from the Sanya full-profile fit at the common volume.
             let job = job_of.get(&d.id).ok_or_else(|| anyhow!("no visit job"))?;
@@ -362,7 +405,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
             let mut row = vec![mid, d.az, d.el, z_cv, ne, hfrac,
                 x[0].exp(), x[0].exp() * se(0), x[1].exp(), x[1].exp() * se(1),
                 x[2], se(2), x[3], se(3), x[4], se(4), vm[0], vm_se[0], vm[1], vm_se[1], vm[2], vm_se[2],
-                chi2 / dof.max(1) as f64, f64::from(u8::from(conv)), snr[0], snr[1], snr[2], ti0, te0];
+                chi2 / dof.max(1) as f64, f64::from(u8::from(conv)), snr[0], snr[1], snr[2], ti0, te0, span.0, span.1, sg.len() as f64];
             row.extend(extra);
             Ok(row)
         })();
@@ -378,18 +421,20 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
         "ti_k", "ti_sigma_k", "te_k", "te_sigma_k", "v_east_m_s", "v_east_sigma_m_s", "v_north_m_s", "v_north_sigma_m_s",
         "v_up_m_s", "v_up_sigma_m_s", "v_perp_east_m_s", "v_perp_east_sigma_m_s", "v_perp_north_m_s", "v_perp_north_sigma_m_s",
         "v_parallel_m_s", "v_parallel_sigma_m_s", "reduced_chi_square", "converged", "lag1_snr_sanya", "lag1_snr_dz", "lag1_snr_wc",
-        "ti_sanya_fit_k", "te_sanya_fit_k",
+        "ti_sanya_fit_k", "te_sanya_fit_k", "sanya_tx_range_min_km", "sanya_tx_range_max_km", "sanya_gate_count",
         "dz_cv_tx_range_km", "dz_cv_altitude_km", "dz_beam_miss_km", "dz_k_rad_m", "dz_aspect_deg", "dz_bistatic_angle_deg", "dz_k_east", "dz_k_north", "dz_k_up",
-        "wc_cv_tx_range_km", "wc_cv_altitude_km", "wc_beam_miss_km", "wc_k_rad_m", "wc_aspect_deg", "wc_bistatic_angle_deg", "wc_k_east", "wc_k_north", "wc_k_up"];
+        "dz_beam_crossing_tx_range_km", "dz_window_tx_range_min_km", "dz_window_tx_range_max_km", "dz_gate_count", "dz_peak_lag_power_over_noise",
+        "wc_cv_tx_range_km", "wc_cv_altitude_km", "wc_beam_miss_km", "wc_k_rad_m", "wc_aspect_deg", "wc_bistatic_angle_deg", "wc_k_east", "wc_k_north", "wc_k_up",
+        "wc_beam_crossing_tx_range_km", "wc_window_tx_range_min_km", "wc_window_tx_range_max_km", "wc_gate_count", "wc_peak_lag_power_over_noise"];
     let cols: Vec<(&str, Vec<f64>)> = names.iter().enumerate().map(|(k, n)| (*n, rows.iter().map(|r| r[k]).collect())).collect();
-    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit. Steering scale {steer}; remote delays {delays:?} us; remote gates within {half_window} km half-path of the common volume; lags 1..{nl} x 10 us. Formal 1-sigma from the Gauss-Newton curvature with cycle-scatter standard errors, not scaled by the reduced chi-square."))?;
+    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit. Steering scale {steer}; remote delays {delays:?} us; remote gates over the contiguous echo at or above {frac} of its peak (searched within {search} km half-path of the predicted common volume), Sanya gates over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Formal 1-sigma from the Gauss-Newton curvature with cycle-scatter standard errors, not scaled by the reduced chi-square."))?;
     println!("{} dwells fitted", rows.len());
     Ok(())
 }
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    let usage = "tristatic calibrate OUT.h5 STEER REMOTE_ROOT... | fit OUT.h5 STEER D_DZ,D_WC SANYA_ROOT JOINT_ROOT DZ_ROOT WC_ROOT [HALF_WINDOW_KM] [MAX_LAG]";
+    let usage = "tristatic calibrate OUT.h5 STEER REMOTE_ROOT... | fit OUT.h5 STEER D_DZ,D_WC SANYA_ROOT JOINT_ROOT DZ_ROOT WC_ROOT [SEARCH_KM] [MAX_LAG] [FRAC]";
     ensure!(a.len() >= 5, "{usage}");
     let steer: f64 = a[3].parse().context("steering scale")?;
     match a[1].as_str() {
@@ -398,9 +443,10 @@ fn main() -> Result<()> {
             ensure!(a.len() >= 9, "{usage}");
             let d: Vec<f64> = a[4].split(',').map(|s| s.parse()).collect::<std::result::Result<_, _>>()?;
             ensure!(d.len() == 2, "two delays");
-            let hw = a.get(9).map(|s| s.parse()).transpose()?.unwrap_or(9.);
+            let search = a.get(9).map(|s| s.parse()).transpose()?.unwrap_or(40.);
             let nl = a.get(10).map(|s| s.parse()).transpose()?.unwrap_or(40usize).min(NL);
-            fit(&a[2], steer, [d[0], d[1]], &a[5], &a[6], [&a[7], &a[8]], hw, nl)
+            let frac = a.get(11).map(|s| s.parse()).transpose()?.unwrap_or(0.25);
+            fit(&a[2], steer, [d[0], d[1]], &a[5], &a[6], [&a[7], &a[8]], search, nl, frac)
         }
         _ => Err(anyhow!("{usage}")),
     }
