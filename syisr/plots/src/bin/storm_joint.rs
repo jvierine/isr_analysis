@@ -202,7 +202,7 @@ fn main() -> Result<()> {
 
     // Figure.
     let mut ye = edges.clone();
-    let top = 1000f64.min(*ye.last().unwrap());
+    let top = 1400f64.min(*ye.last().unwrap());
     ye.truncate(ye.iter().position(|z| *z >= top).map_or(ye.len(), |i| i + 1));
     let ngd = ye.len() - 1;
     let ticks: Vec<f64> = (0..=2 * ndays).map(|i| i as f64 * 0.5).collect();
