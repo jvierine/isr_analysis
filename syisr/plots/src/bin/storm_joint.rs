@@ -1,13 +1,13 @@
 //! storm_joint OUT_PREFIX QUIET_DAYS SPAN_START SPAN_DAYS MAX_CELL_S JOINT_ROOT...
 //!
 //! Multi-day vertical-beam maps from syisr_joint profiles (joint-fits/*.h5 in
-//! each JOINT_ROOT): Ne, Ne relative to a quiet-day reference, Te, Ti and the H+
-//! fraction, at the profiles' own time support. Each profile is drawn from its
+//! each JOINT_ROOT): Ne, Te, Ti, line-of-sight ion velocity (toward the radar
+//! positive) and the H+ fraction, at the profiles' own time support. Each profile is drawn from its
 //! job start to the next profile's start, at most MAX_CELL_S (1800 for 30 min
 //! windows; about 700 for one 60 s visit per 11 min beam cycle); longer gaps
 //! stay blank. Altitude cells are the stored native/adaptive gate edges; no
-//! interpolation. QUIET_DAYS (comma-separated YYYYMMDD, UTC days) give the
-//! per-gate, per-30-min-UT median log10 Ne reference. H+ is zero at and below
+//! interpolation. QUIET_DAYS (comma-separated YYYYMMDD, UTC days) are only
+//! recorded in the HDF5 product. H+ is zero at and below
 //! 500 km by model construction and is drawn as such. Profiles whose optimizer
 //! did not converge are kept and counted. Labels use China local time (UTC+8).
 use anyhow::{ensure, Context, Result};
@@ -17,18 +17,6 @@ use std::{fs, path::Path};
 use syisr_ac::fitting::Profile;
 
 const LOCAL_S: i64 = 8 * 3600;
-
-fn median(v: &mut [f64]) -> f64 {
-    v.sort_by(|a, b| a.total_cmp(b));
-    let n = v.len();
-    if n == 0 {
-        f64::NAN
-    } else if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        0.5 * (v[n / 2 - 1] + v[n / 2])
-    }
-}
 
 fn day(s: &str) -> Result<i64> {
     Ok(NaiveDate::parse_from_str(s, "%Y%m%d")?
@@ -93,22 +81,6 @@ fn main() -> Result<()> {
     }
     let alt: Vec<f64> = profiles[0].gates.iter().map(|g| g.altitude_km).collect();
 
-    // Quiet reference: per gate and 30 min UT bin, median log10 Ne.
-    let mut qv = vec![vec![]; 48 * ng];
-    for p in &profiles {
-        let d = (p.job.start as i64).div_euclid(86400) * 86400;
-        if !quiet.contains(&d) {
-            continue;
-        }
-        let k = ((p.job.start as i64).rem_euclid(86400) / 1800) as usize;
-        for (g, gate) in p.gates.iter().enumerate() {
-            if let Some(n) = gate.ne_m3.filter(|n| *n > 0.) {
-                qv[k * ng + g].push(n.log10());
-            }
-        }
-    }
-    let qref: Vec<f64> = qv.iter_mut().map(|v| median(v)).collect();
-
     // Columns at each profile's own support; blank columns over gaps.
     let span: Vec<&Profile> = profiles
         .iter()
@@ -134,15 +106,14 @@ fn main() -> Result<()> {
     for (c, col) in cols.iter().enumerate() {
         let Some(i) = col else { continue };
         let p = span[*i];
-        let k = ((p.job.start as i64).rem_euclid(86400) / 1800) as usize;
         for (g, gate) in p.gates.iter().enumerate() {
             let idx = g * nc + c;
             let ne = gate.ne_m3.filter(|n| *n > 0.);
             if let Some(n) = ne {
                 grid[0][idx] = n.log10();
-                grid[1][idx] = 10. * (n.log10() - qref[k * ng + g]);
             }
             if let Some(n) = &gate.node {
+                grid[1][idx] = n.velocity_m_s;
                 grid[2][idx] = n.te_k;
                 grid[3][idx] = n.ti_k;
                 grid[4][idx] = if gate.altitude_km <= 500. { 0. } else { n.h_fraction };
@@ -198,7 +169,7 @@ fn main() -> Result<()> {
     h.new_attr::<hdf5::types::VarLenUnicode>()
         .shape(())
         .create("description")?
-        .write_scalar(&"syisr_joint vertical-beam profiles (nominal fits; no bootstrap intervals). Arrays are [gate, profile]. h_fraction is the fitted value; H+ is fixed to zero at and below 500 km by the model. Quiet reference for the figure: per gate and 30 min UT bin, median log10 Ne over the quiet days.".parse::<hdf5::types::VarLenUnicode>()?)?;
+        .write_scalar(&"syisr_joint vertical-beam profiles (nominal fits; no bootstrap intervals). Arrays are [gate, profile]. h_fraction is the fitted value; H+ is fixed to zero at and below 500 km by the model.".parse::<hdf5::types::VarLenUnicode>()?)?;
 
     // Figure.
     let mut ye = edges.clone();
@@ -221,15 +192,19 @@ fn main() -> Result<()> {
     f.height_mm = 222.;
     let maps: [(&str, [f64; 2], ColorMap, Vec<f64>); 5] = [
         (r"$\log_{10} N_e\;[\mathrm{m^{-3}}]$", [10., 12.5], ColorMap::storm(), vec![10., 11., 12.]),
-        (r"$N_e/N_e^\mathrm{quiet}\;[\mathrm{dB}]$", [-10., 10.], ColorMap::diverging(), vec![-10., -5., 0., 5., 10.]),
+        (r"$v_i\;[\mathrm{m\,s^{-1}}]$", [-100., 100.], ColorMap::diverging(), vec![-100., -50., 0., 50., 100.]),
         (r"$T_e\;[\mathrm{K}]$", [500., 4000.], ColorMap::storm(), vec![1000., 2000., 3000., 4000.]),
         (r"$T_i\;[\mathrm{K}]$", [500., 2500.], ColorMap::storm(), vec![500., 1500., 2500.]),
         (r"$\mathrm{H^+}$ fraction", [0., 1.], ColorMap::storm(), vec![0., 0.5, 1.]),
     ];
     let (top_mm, hgt, gapy) = (6., 30., 11.);
-    for (k, (label, lim, cmap, cticks)) in maps.into_iter().enumerate() {
+    // Panel order: Ne, Te, Ti, vi, H+ (grid index order is Ne, vi, Te, Ti, H+).
+    let order = [0usize, 2, 3, 1, 4];
+    let mut maps: Vec<_> = maps.into_iter().map(Some).collect();
+    for (row, &k) in order.iter().enumerate() {
+        let (label, lim, cmap, cticks) = maps[k].take().unwrap();
         let scale = f.scale(Scale::new(lim, Normalization::Linear, cmap)?);
-        let y = top_mm + k as f64 * (hgt + gapy);
+        let y = top_mm + row as f64 * (hgt + gapy);
         let mut cells = vec![f64::NAN; ngd * nc];
         for g in 0..ngd {
             for c in 0..nc {
@@ -242,7 +217,7 @@ fn main() -> Result<()> {
         let mut ax = Axes::new(
             [0., ndays as f64],
             [ye[0].max(100.), ye[ngd]],
-            if k == 4 { r"$\text{China local time (UTC+8)}$" } else { "" },
+            if row == 4 { r"$\text{China local time (UTC+8)}$" } else { "" },
             r"$h\;[\mathrm{km}]$",
         );
         ax.xticks = ticks.clone();
@@ -254,7 +229,7 @@ fn main() -> Result<()> {
         let mut bar = Colorbar::new(Rect::new(154., y, 2.5, hgt), scale, label, cticks);
         bar.horizontal = false;
         f.colorbars.push(bar);
-        let letter = ["a", "b", "c", "d", "e"][k];
+        let letter = ["a", "b", "c", "d", "e"][row];
         f.labels.push(Label::new(format!(r"${letter})$"), 6., y - 2.));
     }
     for ext in ["png", "svg"] {
