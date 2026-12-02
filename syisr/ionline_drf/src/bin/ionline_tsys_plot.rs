@@ -36,9 +36,18 @@ fn render(
     let mut ax = Axes::new(xlim, ylim, xlabel, r"$T\;[\mathrm{K}]$");
     ax.xticks = ticks;
     ax.xticklabels = Some(labels);
+    // T_sky below the temperature axis is drawn offset by the axis minimum and
+    // read on the right-hand axis (T_sky = left value - axis minimum).
+    let sky_offset = if idx.iter().all(|&i| d.tsky[i] < ylim[0]) { ylim[0] } else { 0. };
+    if sky_offset > 0. {
+        let span = ylim[1] - ylim[0];
+        let step = if span > 300. { 100. } else { 50. };
+        let values: Vec<f64> = (0..).map(|k| k as f64 * step).take_while(|v| *v <= span).collect();
+        ax.secondary_y = Some(SecondaryAxis::new(r"$T_\mathrm{sky}\;[\mathrm{K}]$", values, |v| v + sky_offset)?);
+    }
     let mut fig = Figure::new(IntendedUse::ArticleWide);
-    fig.height_mm = 84.;
-    let mut p = Panel::new(Rect::new(20., 4., 150., 64.), ax);
+    fig.height_mm = 110.;
+    let mut p = Panel::new(Rect::new(20., 30., 142., 62.), ax);
     let segs = |y: &dyn Fn(usize) -> f64| -> Vec<Vec<[f64; 2]>> {
         let mut out: Vec<Vec<[f64; 2]>> = vec![vec![]];
         for (k, &i) in idx.iter().enumerate() {
@@ -53,11 +62,23 @@ fn render(
         (Box::new(|i| d.tsys[i]), r"$T_\mathrm{sys}=P/g$".to_string()),
         (
             Box::new(|i| d.trx + d.tsky[i]),
-            format!(r"$T_\mathrm{{rx}}+T_\mathrm{{sky}}$, $T_\mathrm{{rx}}={:.0}$\,K", d.trx),
+            r"$T_\mathrm{rx}+T_\mathrm{sky}$ (fit)".to_string(),
         ),
-        (Box::new(|i| d.tsky[i]), r"$T_\mathrm{sky}$ (GSM2016)".to_string()),
+        (
+            Box::new(move |i| d.tsky[i] + sky_offset),
+            if sky_offset > 0. {
+                r"$T_\mathrm{sky}$ (GSM2016, right axis)".to_string()
+            } else {
+                r"$T_\mathrm{sky}$ (GSM2016)".to_string()
+            },
+        ),
     ];
     let mut legend = Legend::new(vec![]);
+    // Receiver temperature reference level.
+    let mut rx = Line::new(vec![[xlim[0], d.trx], [xlim[1], d.trx]], "#555555".to_string());
+    rx.dash = Some("4 2".into());
+    legend.entries.push(rx.legend(format!(r"$T_\mathrm{{rx}}={:.0}$\,K", d.trx)));
+    p.push(Layer::Line(rx));
     for (k, (y, label)) in curves.iter().enumerate() {
         // Curves entirely outside the temperature axis are left out (no legend).
         if idx.iter().all(|&i| y(i) < ylim[0] || y(i) > ylim[1]) {
@@ -93,6 +114,8 @@ fn render(
             legend.entries.push(e);
         }
     }
+    // Above the axes: the curves fill the panel.
+    legend.position = LegendPosition::OutsideAboveCenter;
     p.legend = Some(legend);
     fig.panels.push(p);
     for ext in ["png", "pdf", "svg"] {
