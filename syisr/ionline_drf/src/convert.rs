@@ -430,7 +430,23 @@ pub fn process_unit(
                 }
             };
             if h.layout_key() != reference.layout_key() {
-                bail!("recording layout changed in {fname} at byte {offset}");
+                // A pulse of another waveform with unchanged framing (e.g. 32
+                // interleaved 130 us pulses on 2026-12-02) is excluded and
+                // recorded; a framing change is still fatal.
+                if h.samples != reference.samples || h.sample_rate_hz != reference.sample_rate_hz {
+                    bail!("recording framing changed in {fname} at byte {offset}");
+                }
+                exclusions.push((
+                    fi as i64,
+                    offset as i64,
+                    expected,
+                    format!(
+                        "pulse excluded: other waveform (pulse {} us, code {}, waveform {})",
+                        h.pulse_width_us, h.big_code, h.waveform
+                    ),
+                ));
+                j += 1;
+                continue;
             }
             if h.rx_center_frequency_hz != cfg.receiver_center_hz {
                 other_tuning += 1;
