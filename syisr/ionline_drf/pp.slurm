@@ -3,6 +3,7 @@
 # Usage (from syisr/): sbatch ionline_drf/pp.slurm DRF_ROOT START_UNIX END_UNIX OUT_ROOT [WINDOW_S] [NBOOT] [PHASE_TABLE] [INTEGRATION_S]
 # INTEGRATION_S: one fit job per (UTC slot, beam) instead of per decode window
 # (beam-swinging runs; use WINDOW_S of about 60 s so a window holds few runs).
+# DECODE_TASKS: decode ranks (default 128; about 1.5 GB each at a 1200 km top).
 # Settings passed through the environment: SYISR_MAX_ALTITUDE_KM (gate top),
 # SYISR_RADAR_FREQUENCY_HZ (Bragg wavenumber); OUT_ROOT/references (IRI tables)
 # switches on IRI NO+/O2+ below 500 km, with the H+ fraction fitted above.
@@ -31,7 +32,7 @@ cp "$table" "$out/"
 tab="$out/$(basename "$table")"
 git rev-parse HEAD >"$out/source-commit.txt"
 env | grep "^SYISR_" >"$out/settings.txt" || true
-srun --mpi=none --ntasks=128 --cpu-bind=cores "$out/bin/syisr_ac" decode-drf-campaign \
+srun --mpi=none --ntasks=${DECODE_TASKS:-128} --cpu-bind=cores "$out/bin/syisr_ac" decode-drf-campaign \
   "$drf" "$t0" "$t1" "$out" "$window" "$tab" >"$out/logs/decode.log" 2>&1
 "$out/bin/syisr_ac" assemble-drf "$out" "$drf" "$tab" $integ >"$out/logs/assemble.log" 2>&1
 srun --mpi=none --ntasks=128 --cpu-bind=cores "$out/bin/syisr_ac" fit "$out" "$nboot" \
