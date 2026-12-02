@@ -641,16 +641,17 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
 
     let mut reused_joint_seed = false;
     if let Some(seed_root) = std::env::var_os("SYISR_JOINT_SEED_ROOT") {
-        let path = Path::new(&seed_root).join(format!("{}.h5", job.id));
+        // This job's own previous fit, else (lower time resolution seeds) the
+        // fit of the same beam for the 30 min window containing the job. A seed
+        // is adopted only if it lowers the objective below the gated start.
+        let mut path = Path::new(&seed_root).join(format!("{}.h5", job.id));
+        if !path.exists() {
+            let beam = job.id.split_once('_').map(|(_, b)| b).unwrap_or("");
+            let window = (job.start as i64).div_euclid(1800) * 1800;
+            path = Path::new(&seed_root).join(format!("{window}_{beam}.h5"));
+        }
         if let Ok(v) = campaign::load::<serde_json::Value>(&path) {
-            if v["nominal_fit"]["status"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("converged"))
-                && v["nominal_fit"]["normalized_gradient"]
-                    .as_f64()
-                    .unwrap_or(1e9)
-                    < 0.05
-            {
+            if v["gates"].is_array() {
                 let prior_profile: Profile = campaign::load(&path)?;
                 let mut nodes = crate::initialization::project(&spline, &prior_profile, &initial);
                 let hfit = crate::initialization::project(&h_spline, &prior_profile, &h_seed);
