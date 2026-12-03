@@ -674,38 +674,77 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
     let mut reused_joint_seed = false;
     if let Some(seed_root) = std::env::var_os("SYISR_JOINT_SEED_ROOT") {
         // This job's own previous fit, else (lower time resolution seeds) the
-        // fit of the same beam for the 30 min window containing the job. A seed
-        // is adopted only if it lowers the objective below the gated start.
-        let mut path = Path::new(&seed_root).join(format!("{}.h5", job.id));
-        if !path.exists() {
+        // same beam's 30 min fits interpolated linearly in time between the
+        // two windows whose centres bracket the job's mid-time (log Ne, log
+        // Ti, log Te, velocity and composition, after projection onto this
+        // job's spline); a single neighbour is used at the ends. A seed is
+        // adopted only if it lowers the objective below the gated start (one
+        // objective evaluation; no starting-point search).
+        let root = Path::new(&seed_root);
+        let load = |path: &Path| -> Result<Option<(Vec<Node>, serde_json::Value)>> {
+            let Ok(v) = campaign::load::<serde_json::Value>(path) else { return Ok(None) };
+            if !v["gates"].is_array() {
+                return Ok(None);
+            }
+            let prior_profile: Profile = campaign::load(path)?;
+            let mut nodes = crate::initialization::project(&spline, &prior_profile, &initial);
+            let hfit = crate::initialization::project(&h_spline, &prior_profile, &h_seed);
+            for (i, n) in nodes.iter_mut().enumerate() {
+                n.h_fraction = hfit.get(i).map_or(0., |n| n.h_fraction);
+                n.o_fraction = 1. - n.h_fraction;
+            }
+            if let Some(shape) = shape.as_deref() {
+                set_composition_seed(shape, &prior_profile, &mut nodes);
+            }
+            Ok(Some((nodes, v)))
+        };
+        let own = root.join(format!("{}.h5", job.id));
+        let (seed, label) = if own.exists() {
+            (load(&own)?, "own previous fit".to_string())
+        } else {
             let beam = job.id.split_once('_').map(|(_, b)| b).unwrap_or("");
-            let window = (job.start as i64).div_euclid(1800) * 1800;
-            path = Path::new(&seed_root).join(format!("{window}_{beam}.h5"));
-        }
-        if let Ok(v) = campaign::load::<serde_json::Value>(&path) {
-            if v["gates"].is_array() {
-                let prior_profile: Profile = campaign::load(&path)?;
-                let mut nodes = crate::initialization::project(&spline, &prior_profile, &initial);
-                let hfit = crate::initialization::project(&h_spline, &prior_profile, &h_seed);
-                for (i, n) in nodes.iter_mut().enumerate() {
-                    n.h_fraction = hfit.get(i).map_or(0., |n| n.h_fraction);
-                    n.o_fraction = 1. - n.h_fraction;
+            let mid = 0.5 * (job.start + job.end);
+            let w0 = ((mid - 900.) / 1800.).floor() as i64 * 1800;
+            let a = ((mid - (w0 as f64 + 900.)) / 1800.).clamp(0., 1.);
+            let s0 = load(&root.join(format!("{w0}_{beam}.h5")))?;
+            let s1 = load(&root.join(format!("{}_{beam}.h5", w0 + 1800)))?;
+            match (s0, s1) {
+                (Some((n0, v0)), Some((n1, _))) => {
+                    let mix = |x: f64, y: f64| (1. - a) * x + a * y;
+                    let lmix = |x: f64, y: f64| mix(x.ln(), y.ln()).exp();
+                    let nodes = n0
+                        .iter()
+                        .zip(&n1)
+                        .map(|(p, q)| {
+                            let h = mix(p.h_fraction, q.h_fraction);
+                            let he = mix(p.he_fraction, q.he_fraction);
+                            Node {
+                                power_adu2: lmix(p.power_adu2, q.power_adu2),
+                                ti_k: lmix(p.ti_k, q.ti_k),
+                                te_k: lmix(p.te_k, q.te_k),
+                                velocity_m_s: mix(p.velocity_m_s, q.velocity_m_s),
+                                h_fraction: h,
+                                he_fraction: he,
+                                o_fraction: 1. - h - he,
+                            }
+                        })
+                        .collect();
+                    (Some((nodes, v0)), format!("30 min seed interpolated, weight {a:.2} on window {}", w0 + 1800))
                 }
-                if let Some(shape) = shape.as_deref() {
-                    set_composition_seed(shape, &prior_profile, &mut nodes);
-                }
-                let candidate = problem.evaluate(&encode(&nodes), false)?.0.norm_squared();
-                let current = problem.evaluate(&encode(&initial), false)?.0.norm_squared();
-                if candidate < current {
-                    initial = nodes;
-                    reused_joint_seed = shape.is_none()
-                        && v["h_spline"]["knots"] == serde_json::to_value(&h_spline.knots)?
-                        && v["spline"]["knots"] == serde_json::to_value(&spline.knots)?;
-                    eprintln!(
-                        "JOINT {} projected converged same-window seed Q={candidate}",
-                        job.id
-                    );
-                }
+                (Some(s), None) => (Some(s), format!("30 min seed of window {w0}")),
+                (None, Some(s)) => (Some(s), format!("30 min seed of window {}", w0 + 1800)),
+                (None, None) => (None, String::new()),
+            }
+        };
+        if let Some((nodes, v)) = seed {
+            let candidate = problem.evaluate(&encode(&nodes), false)?.0.norm_squared();
+            let current = problem.evaluate(&encode(&initial), false)?.0.norm_squared();
+            if candidate < current {
+                initial = nodes;
+                reused_joint_seed = shape.is_none()
+                    && v["h_spline"]["knots"] == serde_json::to_value(&h_spline.knots)?
+                    && v["spline"]["knots"] == serde_json::to_value(&spline.knots)?;
+                eprintln!("JOINT {} projected converged seed ({label}) Q={candidate}", job.id);
             }
         }
     }
