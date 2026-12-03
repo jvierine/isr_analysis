@@ -228,7 +228,8 @@ fn lag_products(p: &ProductDwell, gates: &[usize], weights: Option<&[f64]>, nl: 
 /// than 150 km from the peak; single-gate dips bridged) and at least `frac` of
 /// the peak. Returns (gates, power-weighted range, peak power over noise,
 /// smoothed profile, noise level, gate weights = smoothed excess power).
-fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Option<(Vec<usize>, f64, f64, Vec<f64>, f64, Vec<f64>)> {
+/// Lag 1-3 power profile (raw, 3-gate smoothed) and the noise level.
+fn power_profile(p: &ProductDwell) -> Option<(Vec<f64>, Vec<f64>, f64)> {
     let (ng, nc) = (p.ranges.len(), p.cycles);
     if nc < 4 { return None; }
     let mut pw = vec![0.; ng];
@@ -245,6 +246,11 @@ fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Optio
         let (a, b) = (g.saturating_sub(1), (g + 2).min(ng));
         pw[a..b].iter().sum::<f64>() / (b - a) as f64
     }).collect();
+    Some((pw, sm, noise))
+}
+fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Option<(Vec<usize>, f64, f64, Vec<f64>, f64, Vec<f64>)> {
+    let ng = p.ranges.len();
+    let (_, sm, noise) = power_profile(p)?;
     let pk = (0..ng).filter(|&g| (p.ranges[g] - centre).abs() <= search).max_by(|&a, &b| sm[a].total_cmp(&sm[b]))?;
     let mut far: Vec<f64> = (0..ng).filter(|&g| (p.ranges[g] - p.ranges[pk]).abs() > 150.).map(|g| sm[g]).collect();
     far.sort_by(f64::total_cmp);
@@ -531,7 +537,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 }
             }
             // Sanya diagnostic profile (always inserted first, so site order holds).
-            let sprof = signal_window(&sp, t_cv, 1e9, 0.).map_or(vec![f64::NAN; sp.ranges.len()], |(_, _, _, prof, pnoise, _)| prof.iter().map(|x| x / pnoise).collect());
+            let sprof = power_profile(&sp).map_or(vec![f64::NAN; sp.ranges.len()], |(_, prof, pnoise)| prof.iter().map(|x| x / pnoise).collect());
             profs.insert(0, (sp.ranges.clone(), sprof, [sp.ranges[sg[0]], sp.ranges[*sg.last().unwrap()], t_cv]));
             let ssct = tri::scatter(&p, &SANYA, &SANYA, FREQ, YEAR)?;
             // Ne and H+ from the Sanya full-profile fit at the common volume.
