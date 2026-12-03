@@ -378,6 +378,66 @@ fn optimizer_context(
     }
     Ok(context)
 }
+/// Marginal Gauss-Newton uncertainty at a shared-composition solution.
+///
+/// Each beam's robust normal matrix A over its local coordinates (4 per
+/// control: ln power, ln(Ti/1000), ln(Te/1000), v/1000) and the two shared H+
+/// coordinates (height and width) is partitioned as [[A_ll, A_ls], [A_sl,
+/// A_ss]]. Beams are independent given the shared coordinates, so the shared
+/// covariance is (sum_b A_ss - A_sl A_ll^-1 A_ls)^-1, and a beam's local
+/// covariance marginal over the shared coordinates is A_ll^-1 + B C_q B^T with
+/// B = A_ll^-1 A_ls. The objective is a robust chi-square (Huber weights at
+/// the solution), so (A^T A)^-1 is the covariance. A shared coordinate within
+/// 1e-6 of its [0, 1] bound is an active bound: held fixed, zero variance and
+/// listed. He+ coordinates are not included (fixed to zero in the storm fits).
+/// No temporal prior enters: data-only uncertainty.
+pub struct SharedCovariance {
+    /// 2x2 covariance of the normalized H+ height and width coordinates.
+    pub shared: [[f64; 2]; 2],
+    pub active_bounds: Vec<usize>,
+    /// Per beam: local column indices into the 6-per-control coordinate vector
+    /// and the marginal local covariance in that column order.
+    pub local: Vec<(Vec<usize>, M<f64>)>,
+}
+pub fn shared_covariance(problems: &[&Problem], nodes: &[Vec<Node>]) -> Result<SharedCovariance> {
+    ensure!(problems.len() == nodes.len() && !problems.is_empty(), "problem/node mismatch");
+    let x0 = encode(&nodes[0]);
+    let q = [x0[SHARED[0]], x0[SHARED[1]]];
+    let active: Vec<usize> = (0..2).filter(|&i| q[i] < 1e-6 || q[i] > 1. - 1e-6).collect();
+    let free: Vec<usize> = (0..2).filter(|i| !active.contains(i)).collect();
+    let nf = free.len();
+    let mut s = M::<f64>::zeros(nf, nf);
+    let mut parts = vec![];
+    for (p, n) in problems.iter().zip(nodes) {
+        let x = encode(n);
+        let (_, normal) = data(p, &x, true)?;
+        let normal = normal.ok_or_else(|| anyhow::anyhow!("no normal matrix"))?;
+        let local = local_columns(p);
+        let nl = local.len();
+        ensure!(normal.columns.len() >= nl + 2 && normal.columns[..nl] == local[..], "unexpected normal-matrix columns");
+        let all: Vec<usize> = (0..nl).chain(free.iter().map(|i| nl + i)).collect();
+        let h = M::from_fn(all.len(), all.len(), |i, j| normal.h[(all[i], all[j])]);
+        let all_inv = h.view((0, 0), (nl, nl)).into_owned().try_inverse()
+            .ok_or_else(|| anyhow::anyhow!("singular local normal matrix"))?;
+        let als = h.view((0, nl), (nl, nf)).into_owned();
+        let ass = h.view((nl, nl), (nf, nf)).into_owned();
+        s += &ass - als.transpose() * &all_inv * &als;
+        parts.push((local, all_inv, als));
+    }
+    let cq = if nf > 0 { s.try_inverse().ok_or_else(|| anyhow::anyhow!("singular shared Schur complement"))? } else { M::zeros(0, 0) };
+    let mut shared = [[0.; 2]; 2];
+    for (a, &i) in free.iter().enumerate() {
+        for (b, &j) in free.iter().enumerate() {
+            shared[i][j] = cq[(a, b)];
+        }
+    }
+    let local = parts.into_iter().map(|(cols, inv, als)| {
+        let b = &inv * &als;
+        let c = if nf > 0 { &inv + &b * &cq * b.transpose() } else { inv };
+        (cols, c)
+    }).collect();
+    Ok(SharedCovariance { shared, active_bounds: active, local })
+}
 /// Exact shared objective used to compare initializations, never a substitute for refitting nuisance profiles.
 pub fn objective_at(
     problems: &[&Problem],
