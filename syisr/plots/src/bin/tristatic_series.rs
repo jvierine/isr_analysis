@@ -360,7 +360,7 @@ fn main() -> Result<()> {
 
     // Dwells.
     let g = f.create_group("dwells")?;
-    text(&g, "description", &format!("Reported tri-static dwells (one per Sanya 60 s dwell with simultaneous remote dwells and lag-1 SNR of at least {MIN_SNR} at every site): all columns of the joint fit. Formal one-sigma errors from the Gauss-Newton curvature with cycle-scatter lag-product errors, not scaled by the reduced chi-square (stored). ne_m3_sanya is the Sanya full-profile density at the common volume (its uncertainty is in the binned group, sanya_ne_sigma_m3); bistatic densities ne_m3_danzhou/wenchang carry a statistical sigma and a calibration fractional error."))?;
+    text(&g, "description", &format!("Reported tri-static dwells (one per Sanya 60 s dwell with simultaneous remote dwells and lag-1 SNR of at least {MIN_SNR} at every site): all columns of the joint fit. Formal one-sigma errors from the Gauss-Newton curvature of a likelihood in which each site's lag products enter with their full covariance (all lags, real and imaginary; correlation pooled per site, beam and UTC hour from the cycle scatter with shrinkage, scaled by the dwell's own standard deviations; sites independent), not scaled by the reduced chi-square (stored). ne_m3_sanya is the Sanya full-profile density at the common volume (its uncertainty is in the binned group, sanya_ne_sigma_m3); bistatic densities ne_m3_danzhou/wenchang carry a statistical sigma and a calibration fractional error."))?;
     for (n, v) in &table {
         put(&g, n, v, "")?;
     }
