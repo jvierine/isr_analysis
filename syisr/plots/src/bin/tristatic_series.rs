@@ -1,7 +1,8 @@
 //! tristatic_series OUT_PREFIX SPAN_START SPAN_DAYS BIN_S SANYA_EXPORT.h5|none FIT.h5...
 //!
 //! Time series of the Sanya-Danzhou-Wenchang joint fits (`tristatic fit`
-//! products) beside Sanya-only estimates. All fitted dwells are combined
+//! products) beside Sanya-only estimates. Dwells with lag-1 SNR of at least 3
+//! at all three sites (detectable signal) are combined
 //! over all beams in BIN_S bins (axis ranges expand to show every bin):
 //! inverse-variance weighted means, with the error of the mean inflated by
 //! sqrt(chi2/dof) of the bin scatter when it exceeds one. The common volumes
@@ -17,10 +18,13 @@
 //! Sanya-only velocity (SANYA_EXPORT from export_joint_beams): per bin, one
 //! uniform 3-D velocity fitted by weighted least squares to the line-of-sight
 //! velocities (toward the radar positive) of all beams' gates at 320-380 km,
-//! using each gate's local line-of-sight direction; projected on the magnetic
+//! using each gate's local line-of-sight direction (gates with Ne below
+//! 1e10 m^-3, without detectable signal, are not used); projected on the magnetic
 //! axes at 350 km above Sanya. Gate errors within a profile are correlated
 //! through the spline, so the formal errors are optimistic; the chi-square
-//! inflation absorbs part of that.
+//! inflation absorbs part of that. Sanya gates with velocity error above
+//! 100 m/s are not used, and velocity bins (either method) whose error of the
+//! mean exceeds 100 m/s are left empty.
 //!
 //! Writes OUT_PREFIX.h5 and OUT_PREFIX.png/svg. The span starts at local
 //! midnight (UTC+8).
@@ -34,6 +38,12 @@ use syisr_ac::tristatic as tri;
 const LOCAL_S: i64 = 8 * 3600;
 const Q: [&str; 8] = ["ti_k", "te_k", "v_perp_east_m_s", "v_perp_north_m_s", "v_parallel_m_s", "v_east_m_s", "v_north_m_s", "v_up_m_s"];
 const ZWIN: [f64; 2] = [320., 380.];
+/// Sanya-only gates below this density carry no detectable signal [m^-3].
+const NE_DETECT: f64 = 1e10;
+/// Tri-static dwells need this lag-1 SNR at every site.
+const MIN_SNR: f64 = 3.;
+/// Velocity gates and bin means with a larger one-sigma error are not used [m/s].
+const MAX_V_SIGMA: f64 = 100.;
 const C_TRI: &str = "#000000";
 const C_SY: &str = "#D55E00";
 const C_DZ: &str = "#0072B2";
@@ -102,10 +112,15 @@ fn main() -> Result<()> {
             Ok([amp.iter().zip(&n).map(|(a, n)| a * n).collect(), ampe.iter().zip(&n).map(|(a, n)| a * n).collect(), r(&format!("cross_section_{s}"))?])
         };
         let (dz, wc) = (site("dz")?, site("wc")?);
+        let snr = [r("lag1_snr_sanya")?, r("lag1_snr_dz")?, r("lag1_snr_wc")?];
         for i in 0..t.len() {
             // Every fitted dwell is kept; the inverse-variance weights carry
             // the quality. Convergence and chi-square are stored, not used to cut.
             let _ = (&conv, &rc);
+            // No detectable signal at some site (lag-1 SNR below 3): no estimate.
+            if !snr.iter().all(|x| x[i] >= MIN_SNR) {
+                continue;
+            }
             dw.push(Dw {
                 t: t[i],
                 beam: ((az[i] * 10.).round() as i64, (el[i] * 10.).round() as i64),
@@ -167,6 +182,7 @@ fn main() -> Result<()> {
             let r = |n: &str| -> Result<Vec<f64>> { Ok(g.dataset(n)?.read_raw()?) };
             let (start, alt, rng, conv) = (r("profile_start_utc_unix_s")?, r("altitude_km")?, r("slant_range_km")?, r("converged")?);
             let (v, vs, ti, tis, te, tes) = (r("velocity_m_s")?, r("velocity_sigma_m_s")?, r("ti_k")?, r("ti_sigma_k")?, r("te_k")?, r("te_sigma_k")?);
+            let ne = r("ne_m3")?;
             let np = start.len();
             let d = tri::ray(&tri::SANYA, az, el, 1.);
             for (gi, &z) in alt.iter().enumerate() {
@@ -183,6 +199,10 @@ fn main() -> Result<()> {
                         continue;
                     }
                     let k = gi * np + i;
+                    // Gates without detectable signal are not used.
+                    if !(ne[k] >= NE_DETECT) || !(vs[k] <= MAX_V_SIGMA) {
+                        continue;
+                    }
                     // Toward the radar positive: v_los = -los . v.
                     if v[k].is_finite() && vs[k] > 0. {
                         rows[b].push((-los, v[k], vs[k]));
@@ -216,7 +236,10 @@ fn main() -> Result<()> {
             let cov = cov * (chi2 / (rs.len() - 3) as f64).max(1.);
             let vm = m * x;
             let cm = m * cov * m.transpose();
-            sy_v[b] = [vm[0], vm[1], vm[2], cm[(0, 0)].sqrt(), cm[(1, 1)].sqrt(), cm[(2, 2)].sqrt()];
+            let se = [cm[(0, 0)].sqrt(), cm[(1, 1)].sqrt(), cm[(2, 2)].sqrt()];
+            if se.iter().all(|e| *e <= MAX_V_SIGMA) {
+                sy_v[b] = [vm[0], vm[1], vm[2], se[0], se[1], se[2]];
+            }
         }
     }
 
@@ -230,8 +253,13 @@ fn main() -> Result<()> {
     w("bin_centre_utc_unix_s", centre.clone())?;
     w("tristatic_dwell_count", tri_acc.iter().map(|x| x[0].0[3]).collect())?;
     for (k, q) in Q.iter().enumerate() {
-        w(&format!("tristatic_{q}"), tri_acc.iter().map(|x| x[k].get().0).collect())?;
-        w(&format!("tristatic_{}", sigma_name(q)), tri_acc.iter().map(|x| x[k].get().1).collect())?;
+        // Same velocity precision cut as the figure.
+        let (m, e): (Vec<f64>, Vec<f64>) = tri_acc.iter().map(|x| {
+            let (m, e) = x[k].get();
+            if k >= 2 && !(e <= MAX_V_SIGMA) { (f64::NAN, f64::NAN) } else { (m, e) }
+        }).unzip();
+        w(&format!("tristatic_{q}"), m)?;
+        w(&format!("tristatic_{}", sigma_name(q)), e)?;
     }
     for (s, n) in ["sanya", "dz", "wc"].iter().enumerate() {
         w(&format!("ne_m3_{n}"), ne_acc.iter().map(|x| x[s].get().0).collect())?;
@@ -245,7 +273,7 @@ fn main() -> Result<()> {
     }
     w("sanya_ti_k", sy_t.iter().map(|x| x[0].get().0).collect())?;
     w("sanya_te_k", sy_t.iter().map(|x| x[1].get().0).collect())?;
-    let desc = format!("Tri-static (Sanya, Danzhou, Wenchang) joint fits and Sanya-only estimates in {bin} s bins over all beams near the 350 km common volume. Tri-static: inverse-variance means of all fitted dwells, error of the mean inflated by sqrt(chi2/dof) when above one. Bistatic Ne: remote echo energy over the window divided by the per-electron cross-section, calibrated per site and transmit beam to the median Sanya full-profile Ne at the common volume over the interval. Sanya-only velocity: uniform 3-D velocity fitted to all beams' line-of-sight velocities at {}-{} km, chi-square inflated; Sanya-only Ti/Te: inverse-variance means over the same gates. Magnetic axes: perpendicular east (horizontal), perpendicular north (up and northward), parallel to B. Bins with fewer than 3 samples are NaN.", ZWIN[0], ZWIN[1]);
+    let desc = format!("Tri-static (Sanya, Danzhou, Wenchang) joint fits and Sanya-only estimates in {bin} s bins over all beams near the 350 km common volume. Tri-static: inverse-variance means of dwells with lag-1 SNR of at least 3 at all sites (velocity bins with error of the mean above 100 m/s are NaN), error of the mean inflated by sqrt(chi2/dof) when above one. Bistatic Ne: remote echo energy over the window divided by the per-electron cross-section, calibrated per site and transmit beam to the median Sanya full-profile Ne at the common volume over the interval. Sanya-only velocity: uniform 3-D velocity fitted to all beams' line-of-sight velocities at {}-{} km (gates with Ne of at least 1e10 m^-3 and velocity error at most 100 m/s; bins with velocity error above 100 m/s are NaN), chi-square inflated; Sanya-only Ti/Te: inverse-variance means over the same gates. Magnetic axes: perpendicular east (horizontal), perpendicular north (up and northward), parallel to B. Bins with fewer than 3 samples are NaN.", ZWIN[0], ZWIN[1]);
     f.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create("description")?.write_scalar(&desc.parse::<hdf5::types::VarLenUnicode>()?)?;
 
     // Figure.
@@ -258,7 +286,9 @@ fn main() -> Result<()> {
     let dx = 0.2 * bin / 86400.;
     // (label, limits, ticks, series: (color, shape, legend, x offset, values, sigmas))
     type S = (&'static str, MarkerShape, &'static str, f64, Vec<f64>, Vec<f64>);
-    let tri_s = |k: usize| -> (Vec<f64>, Vec<f64>) { (tri_acc.iter().map(|x| x[k].get().0).collect(), tri_acc.iter().map(|x| x[k].get().1).collect()) };
+    // Velocity bins whose error of the mean exceeds MAX_V_SIGMA are not usable estimates.
+    let vcut = |k: usize, m: f64, e: f64| -> (f64, f64) { if k >= 2 && !(e <= MAX_V_SIGMA) { (f64::NAN, f64::NAN) } else { (m, e) } };
+    let tri_s = |k: usize| -> (Vec<f64>, Vec<f64>) { tri_acc.iter().map(|x| { let (m, e) = x[k].get(); vcut(k, m, e) }).unzip() };
     let col = |v: &Vec<[f64; 6]>, k: usize| -> Vec<f64> { v.iter().map(|x| x[k]).collect() };
     let lg = |v: Vec<f64>| -> Vec<f64> { v.iter().map(|x| x.log10()).collect() };
     let ne_s = |s: usize| -> (Vec<f64>, Vec<f64>) {
