@@ -460,7 +460,8 @@ fn main() -> Result<()> {
             .filter(|&k| rel_f[k].abs() >= DC_GUARD_HZ)
             .map(|k| [fmhz(c + rel_f[k]), (10. * (med[k] / refv).log10()).clamp(-12., 12.)])
             .collect();
-        pd.plot(pts, format!(r"$\text{{centre {:.0} MHz}}$", c / 1e6));
+        // The two bands are told apart by their frequency extent (no legend).
+        pd.push(Layer::Line(Line::series(pts, b)));
     }
     f.panels.push(pd);
     f.labels.push(Label::new(r"$d)$", 6., 196.));
