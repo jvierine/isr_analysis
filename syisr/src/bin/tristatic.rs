@@ -28,7 +28,9 @@
 //! O+/H+ plasma is fitted to all three ACFs (lags 1..MAX_LAG, default 40):
 //! isotropic Ti and Te, a 3-D ion velocity, and one free amplitude per site.
 //! Ne and the H+ fraction are fixed from the Sanya full-profile fit at the
-//! common-volume altitude (Ne only enters through the Debye length). Each
+//! common-volume altitude (Ne only enters through the Debye length, floored at
+//! 1e10 m^-3). A dwell is not reported when the lag-1 SNR at the common volume
+//! is below 3 at any site (TRISTATIC_MIN_SNR): no detectable signal. Each
 //! site's model is A_s sum_f S_s(f) |H(f)|^2 exp(-2 pi i f tau) df with its own
 //! Bragg wavenumber and aspect angle, S_s evaluated at v . k_s-hat, and H the
 //! measured 100 kHz receiver FIR (assumed identical at all sites). DELAYS is
@@ -50,6 +52,8 @@ use syisr_ac::tristatic::{self as tri, Site, DANZHOU, SANYA, WENCHANG};
 const CKM_US: f64 = 0.299792458; // km per microsecond
 const FREQ: f64 = 430.2e6;
 const YEAR: f64 = 2025.42;
+/// Lower bound on the Ne used for the Debye length [m^-3].
+const NE_FLOOR: f64 = 1e10;
 
 fn station(root: &str) -> Result<Site> {
     let n = Path::new(root).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -328,6 +332,9 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
         (p.len() == 2).then(|| (p[0], p[1]))
     });
     let dump = std::env::var("TRISTATIC_DUMP").ok();
+    // Minimum lag-1 SNR (real part over its cycle-scatter error) required at
+    // every site; TRISTATIC_MIN_SNR overrides the default 3.
+    let min_snr: f64 = std::env::var("TRISTATIC_MIN_SNR").ok().and_then(|v| v.parse().ok()).unwrap_or(3.);
     if let Some(d) = &dump { std::fs::create_dir_all(d)?; }
     let rows: Vec<Vec<f64>> = sc.dwells.par_iter().filter(|d| trange.is_none_or(|(a, b)| d.end > a && d.start < b)).filter_map(|d| {
         let res = (|| -> Result<Vec<f64>> {
@@ -380,7 +387,11 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
             let jg = gates.iter().min_by(|a, b| {
                 (a["altitude_km"].as_f64().unwrap_or(1e9) - z_cv).abs().total_cmp(&(b["altitude_km"].as_f64().unwrap_or(1e9) - z_cv).abs())
             }).ok_or_else(|| anyhow!("joint gate"))?;
-            let ne = jg["ne_m3"].as_f64().ok_or_else(|| anyhow!("joint Ne"))?;
+            let ne_sanya = jg["ne_m3"].as_f64().ok_or_else(|| anyhow!("joint Ne"))?;
+            // Ne enters the model only through the Debye length; a floor keeps a
+            // poorly constrained Sanya density from switching the model to the
+            // non-collective (k lambda_D >> 1) regime.
+            let ne = ne_sanya.max(NE_FLOOR);
             let hfrac = if z_cv <= 500. { 0. } else { jg["node"]["h_fraction"].as_f64().unwrap_or(0.) };
             let ti0 = jg["node"]["ti_k"].as_f64().unwrap_or(1000.);
             let te0 = jg["node"]["te_k"].as_f64().unwrap_or(1500.);
@@ -401,6 +412,9 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 }).collect();
                 s3.push(Site3 { theory, k_enu: sct.k_enu, h2, data, se });
             }
+            // No detectable ionospheric signal at any site: nothing is reported.
+            let lag1: Vec<f64> = s3.iter().map(|s| s.data[0].re / s.se[0][0]).collect();
+            ensure!(lag1.iter().all(|x| *x >= min_snr), "no detectable signal (lag-1 SNR {lag1:.1?})");
             // Initial amplitudes from lag 1 against a unit-amplitude model.
             let mut x = vec![ti0.ln(), te0.ln(), 0., 0., 0., 0., 0., 0.];
             for (i, s) in s3.iter().enumerate() {
@@ -412,7 +426,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 let f = hdf5::File::create(Path::new(dir).join(format!("dwell_{:06}.h5", d.id)))?;
                 let a = |n: &str, v: f64| -> Result<()> { f.new_attr::<f64>().shape(()).create(n)?.write_scalar(&v)?; Ok(()) };
                 a("utc_unix_s", mid)?; a("tx_azimuth_deg", d.az)?; a("tx_elevation_deg", d.el)?; a("cv_altitude_km", z_cv)?;
-                a("ne_m3_sanya", ne)?; a("h_fraction", hfrac)?; a("ti_k", x[0].exp())?; a("te_k", x[1].exp())?;
+                a("ne_m3_sanya", ne_sanya)?; a("h_fraction", hfrac)?; a("ti_k", x[0].exp())?; a("te_k", x[1].exp())?;
                 a("v_east_m_s", x[2])?; a("v_north_m_s", x[3])?; a("v_up_m_s", x[4])?;
                 a("reduced_chi_square", chi2 / dof.max(1) as f64)?; a("converged", f64::from(u8::from(conv)))?;
                 for (i, (st, name)) in s3.iter().zip(["sanya", "dz", "wc"]).enumerate() {
@@ -442,7 +456,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 for a in 0..3 { for b in 0..3 { s += r[a] * r[b] * c[(2 + a, 2 + b)]; } }
                 s.max(0.).sqrt()
             })).collect();
-            let mut row = vec![mid, d.az, d.el, z_cv, ne, hfrac,
+            let mut row = vec![mid, d.az, d.el, z_cv, ne_sanya, hfrac,
                 x[0].exp(), x[0].exp() * se(0), x[1].exp(), x[1].exp() * se(1),
                 x[2], se(2), x[3], se(3), x[4], se(4), vm[0], vm_se[0], vm[1], vm_se[1], vm[2], vm_se[2],
                 chi2 / dof.max(1) as f64, f64::from(u8::from(conv)), snr[0], snr[1], snr[2], ti0, te0, span.0, span.1, sg.len() as f64];
@@ -478,7 +492,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
         "amplitude_dz", "amplitude_sigma_dz", "cross_section_dz",
         "amplitude_wc", "amplitude_sigma_wc", "cross_section_wc"];
     let cols: Vec<(&str, Vec<f64>)> = names.iter().enumerate().map(|(k, n)| (*n, rows.iter().map(|r| r[k]).collect())).collect();
-    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit. Steering scale {steer}; remote delays {delays:?} us; remote gates over the contiguous echo at or above {frac} of its peak (searched within {search} km half-path of the predicted common volume), Sanya gates over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Amplitudes are the fitted mean lag-product scale over each site's averaged gates (raw receiver units); cross_section is the per-electron scattering cross-section (integral of the unnormalized spectrum) at the solution, so amplitude = C * Ne * cross_section. Formal 1-sigma from the Gauss-Newton curvature with cycle-scatter standard errors, not scaled by the reduced chi-square."))?;
+    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit (Ne floored at 1e10 m^-3 for the Debye length). Dwells whose lag-1 SNR at the common volume is below {min_snr} at any site have no detectable signal and are not reported. Steering scale {steer}; remote delays {delays:?} us; remote gates over the contiguous echo at or above {frac} of its peak (searched within {search} km half-path of the predicted common volume), Sanya gates over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Amplitudes are the fitted mean lag-product scale over each site's averaged gates (raw receiver units); cross_section is the per-electron scattering cross-section (integral of the unnormalized spectrum) at the solution, so amplitude = C * Ne * cross_section. Formal 1-sigma from the Gauss-Newton curvature with cycle-scatter standard errors, not scaled by the reduced chi-square."))?;
     println!("{} dwells fitted", rows.len());
     Ok(())
 }
