@@ -21,11 +21,20 @@
 //! through the cubic B-spline basis at the gate altitude; NaN when the fit
 //! stored no covariance. They are formal errors, not scaled by the reduced
 //! chi-square, which is stored per profile.
+//!
+//! h_fraction_sigma: fits from the syisr_shared covariance mode carry it per
+//! gate (marginal Gauss-Newton; their Ne/Ti/Te/velocity covariance is then
+//! marginal over the shared H+ coordinates too). Otherwise, with
+//! SYISR_SHARED_COV_ROOTS (colon-separated covariance-mode roots), the shared
+//! H+ covariance is interpolated linearly in time between neighbouring 30 min
+//! window centres and propagated through the fit's H+ shape; those fits'
+//! other errors stay conditional on the fixed H+ profile. Zero at and below
+//! 500 km, where H+ is zero by construction.
 include!("../glibc217.rs");
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
-use syisr_ac::{campaign, fitting::Profile, gain_table::GainTable, h_time_spline::HTimeSpline, spline::Spline};
+use syisr_ac::{campaign, fitting::Profile, gain_table::GainTable, h_time_spline::HTimeSpline, h_transition::Transition, spline::Spline};
 
 /// Per-gate formal 1-sigma of (log Ne, Ti, Te, vi) from the control covariance
 /// (control-major, 6 coordinates per control, column-major); None without one.
@@ -58,10 +67,60 @@ fn gate_sigmas(v: &serde_json::Value, alts: &[f64]) -> Option<Vec<[f64; 4]>> {
     )
 }
 
+/// Shared H+ covariance nodes (window centre UTC, 2x2 covariance) from
+/// `syisr_shared` covariance-mode roots (shared-windows/*.h5).
+fn shared_covariances(roots: &str) -> Result<Vec<(f64, [[f64; 2]; 2])>> {
+    let mut out = vec![];
+    for root in roots.split(':').filter(|r| !r.is_empty()) {
+        let dir = Path::new(root).join("shared-windows");
+        for e in std::fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
+            let p = e?.path();
+            if p.extension().is_none_or(|x| x != "h5") {
+                continue;
+            }
+            let v: serde_json::Value = campaign::load(&p)?;
+            if let (Some(t), Ok(c)) = (v["start"].as_f64(), serde_json::from_value::<[[f64; 2]; 2]>(v["shared_h_covariance"].clone())) {
+                out.push((t + 900., c));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(out)
+}
+/// Per-gate H+ fraction sigma: stored by the covariance run, or propagated from
+/// the shared covariance interpolated linearly in time to the profile centre
+/// through the fit's own H+ shape.
+fn h_sigmas(v: &serde_json::Value, alts: &[f64], cov: &[(f64, [[f64; 2]; 2])]) -> Option<Vec<f64>> {
+    if let Some(s) = v["gate_h_fraction_sigma"].as_array() {
+        return Some(s.iter().map(|x| x.as_f64().unwrap_or(f64::NAN)).collect());
+    }
+    let tr: Transition = serde_json::from_value(v["h_transition"].clone()).ok()?;
+    let t = 0.5 * (v["job"]["start"].as_f64()? + v["job"]["end"].as_f64()?);
+    let i = cov.partition_point(|c| c.0 <= t);
+    ensure_some(i > 0 && i < cov.len())?;
+    let (a, b) = (&cov[i - 1], &cov[i]);
+    // Interpolate only between neighbouring 30 min nodes.
+    ensure_some(b.0 - a.0 <= 1801.)?;
+    let w = (t - a.0) / (b.0 - a.0);
+    let c = |r: usize, k: usize| a.1[r][k] * (1. - w) + b.1[r][k] * w;
+    Some(alts.iter().map(|&z| {
+        let (_, d) = tr.shape.evaluate(z, tr.normalized_parameters);
+        let var: f64 = (0..2).map(|r| (0..2).map(|k| d[r] * c(r, k) * d[k]).sum::<f64>()).sum();
+        var.max(0.).sqrt()
+    }).collect())
+}
+fn ensure_some(c: bool) -> Option<()> {
+    c.then_some(())
+}
+
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     ensure!(a.len() >= 4, "export_joint_beams OUT.h5 H_SPLINE.h5|none JOINT_ROOT...");
-    let mut beams: BTreeMap<(i64, i64), Vec<(Profile, bool, Option<Vec<[f64; 4]>>, f64)>> = BTreeMap::new();
+    let mut beams: BTreeMap<(i64, i64), Vec<(Profile, bool, Option<Vec<[f64; 4]>>, f64, Option<Vec<f64>>)>> = BTreeMap::new();
+    let hcov = match std::env::var("SYISR_SHARED_COV_ROOTS") {
+        Ok(r) => shared_covariances(&r)?,
+        Err(_) => vec![],
+    };
     for root in &a[3..] {
         let dir = Path::new(root).join("joint-fits");
         for e in std::fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
@@ -74,12 +133,13 @@ fn main() -> Result<()> {
             let rchi = v["nominal_fit"]["reduced_chi_square"].as_f64().unwrap_or(f64::NAN);
             let alts: Vec<f64> = v["gates"].as_array().map_or(vec![], |g| g.iter().map(|x| x["altitude_km"].as_f64().unwrap_or(f64::NAN)).collect());
             let sig = gate_sigmas(&v, &alts);
+            let hsig = h_sigmas(&v, &alts, &hcov);
             let prof: Profile = serde_json::from_value(v)?;
             let key = (
                 (prof.job.az * 65536. / 360.).round() as i64,
                 (prof.job.el * 65536. / 360.).round() as i64,
             );
-            beams.entry(key).or_default().push((prof, converged, sig, rchi));
+            beams.entry(key).or_default().push((prof, converged, sig, rchi, hsig));
         }
     }
     ensure!(!beams.is_empty(), "no joint profiles");
@@ -144,7 +204,7 @@ fn main() -> Result<()> {
         w("reduced_chi_square", &list.iter().map(|x| x.3).collect::<Vec<_>>())?;
         let sigma = |k: usize| -> Vec<f64> {
             let mut out = vec![f64::NAN; ng * np];
-            for (c, (p, _, s, _)) in list.iter().enumerate() {
+            for (c, (p, _, s, ..)) in list.iter().enumerate() {
                 let Some(s) = s else { continue };
                 for (gi, gate) in p.gates.iter().enumerate() {
                     let v = match k {
@@ -178,6 +238,16 @@ fn main() -> Result<()> {
         w2("h_fraction", &field(&|g| {
             g.node.as_ref().map(|n| if g.altitude_km <= 500. { 0. } else { n.h_fraction })
         }))?;
+        let mut hs = vec![f64::NAN; ng * np];
+        for (c, (p, .., h)) in list.iter().enumerate() {
+            let Some(h) = h else { continue };
+            for (gi, gate) in p.gates.iter().enumerate() {
+                if let Some(v) = h.get(gi) {
+                    hs[gi * np + c] = if gate.altitude_km <= 500. { 0. } else { *v };
+                }
+            }
+        }
+        w2("h_fraction_sigma", &hs)?;
         w2("ne_sigma_m3", &sigma(0))?;
         w2("ti_sigma_k", &sigma(1))?;
         w2("te_sigma_k", &sigma(2))?;
@@ -194,6 +264,7 @@ fn main() -> Result<()> {
         text(&g, "description", &format!("Shared H+ sigmoid transition coordinates (h_transition normalized parameters) per 30 min window from all beams; natural cubic spline in time between nodes. {}", s.source))?;
     }
     text(&f, "description", "SYISR alternating-code full-profile inversion (syisr_joint), 2025 storm interval. Arrays [gate, profile] per beam group. Receiver delay 171 us corrected (satellite echoes). IRI NO+/O2+ below 500 km; H+ from a skew sigmoid in the IRI diffusive-height coordinate shared by all beams (30 min nodes, cubic spline in time), He+ zero; Ne, Te, Ti and velocity per beam visit. Velocity positive toward the radar. Nominal fits, no bootstrap intervals.")?;
+    text(&f, "uncertainty", "One-sigma formal errors (_sigma_ datasets) from the Gauss-Newton covariance of each fit, propagated through the cubic B-spline at the gate altitude, not scaled by the reduced chi-square (stored per profile). For shared 30 min fits evaluated in covariance mode, Ne/Ti/Te/velocity errors are marginal over the shared H+ height and width and h_fraction_sigma is the marginal H+ error. For per-visit fits the H+ profile is fixed from the shared time spline: their Ne/Ti/Te/velocity errors are conditional on it, and h_fraction_sigma is the shared H+ covariance interpolated linearly in time between 30 min window centres. h_fraction_sigma is zero at and below 500 km by model construction.")?;
     text(&f, "density_calibration", if table.is_some() {
         "One constant density gain per beam: median of the L2-matched gains of the beam's 30 min gated fits over the interval."
     } else {
