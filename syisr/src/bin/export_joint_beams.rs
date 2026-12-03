@@ -27,7 +27,7 @@
 //! marginal over the shared H+ coordinates too). Otherwise, with
 //! SYISR_SHARED_COV_ROOTS (colon-separated covariance-mode roots), the shared
 //! H+ covariance is interpolated linearly in time between neighbouring 30 min
-//! window centres and propagated through the fit's H+ shape; those fits'
+//! window centres (the edge node within its own window) and propagated through the fit's H+ shape; those fits'
 //! other errors stay conditional on the fixed H+ profile. Zero at and below
 //! 500 km, where H+ is zero by construction.
 include!("../glibc217.rs");
@@ -97,11 +97,18 @@ fn h_sigmas(v: &serde_json::Value, alts: &[f64], cov: &[(f64, [[f64; 2]; 2])]) -
     let tr: Transition = serde_json::from_value(v["h_transition"].clone()).ok()?;
     let t = 0.5 * (v["job"]["start"].as_f64()? + v["job"]["end"].as_f64()?);
     let i = cov.partition_point(|c| c.0 <= t);
-    ensure_some(i > 0 && i < cov.len())?;
-    let (a, b) = (&cov[i - 1], &cov[i]);
-    // Interpolate only between neighbouring 30 min nodes.
-    ensure_some(b.0 - a.0 <= 1801.)?;
-    let w = (t - a.0) / (b.0 - a.0);
+    ensure_some(!cov.is_empty())?;
+    // Interpolate between neighbouring 30 min nodes; within 900 s outside the
+    // first or last node (the window it centres), use that node.
+    let (a, b, w) = if i == 0 || i == cov.len() {
+        let n = &cov[if i == 0 { 0 } else { cov.len() - 1 }];
+        ensure_some((t - n.0).abs() <= 900.)?;
+        (n, n, 0.)
+    } else {
+        let (a, b) = (&cov[i - 1], &cov[i]);
+        ensure_some(b.0 - a.0 <= 1801.)?;
+        (a, b, (t - a.0) / (b.0 - a.0))
+    };
     let c = |r: usize, k: usize| a.1[r][k] * (1. - w) + b.1[r][k] * w;
     Some(alts.iter().map(|&z| {
         let (_, d) = tr.shape.evaluate(z, tr.normalized_parameters);
