@@ -387,7 +387,10 @@ fn main() -> Result<()> {
     put(&g, "dwell_count", &keys.iter().map(|k| cal_err[k].1 as f64).collect::<Vec<_>>(), "")?;
 
     // Figure.
-    let ticks: Vec<f64> = (0..=2 * ndays).map(|i| i as f64 * 0.5).collect();
+    // Noon ticks are labelled up to five days; longer spans show them as minor ticks.
+    let half_day = ndays <= 5;
+    let ticks: Vec<f64> = (0..=2 * ndays).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
+    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays).map(|i| i as f64 + 0.5).collect() };
     let labels: Vec<String> = ticks.iter().map(|d| {
         let t = DateTime::from_timestamp(t0 + LOCAL_S + (d * 86400.) as i64, 0).unwrap();
         if d.fract() == 0. { format!(r"$\text{{{}}}$", t.format("%d %b")) } else { r"$\text{12:00}$".to_string() }
@@ -474,7 +477,7 @@ fn main() -> Result<()> {
         let last = row + 1 == nr;
         let mut ax = Axes::new([0., ndays as f64], lim, if last { r"$\text{China local time (UTC+8)}$" } else { "" }, label);
         ax.xticks = ticks.clone();
-        ax.xminor_ticks = vec![];
+        ax.xminor_ticks = noon.clone();
         ax.xticklabels = Some(labels.clone());
         ax.show_x_axis = last;
         ax.yticks = yt;

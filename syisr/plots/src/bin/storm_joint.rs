@@ -178,7 +178,10 @@ fn main() -> Result<()> {
     let top = 1400f64.min(*ye.last().unwrap());
     ye.truncate(ye.iter().position(|z| *z >= top).map_or(ye.len(), |i| i + 1));
     let ngd = ye.len() - 1;
-    let ticks: Vec<f64> = (0..=2 * ndays).map(|i| i as f64 * 0.5).collect();
+    // Noon ticks are labelled up to five days; longer spans show them as minor ticks.
+    let half_day = ndays <= 5;
+    let ticks: Vec<f64> = (0..=2 * ndays).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
+    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays).map(|i| i as f64 + 0.5).collect() };
     let labels: Vec<String> = ticks
         .iter()
         .map(|d| {
@@ -223,7 +226,7 @@ fn main() -> Result<()> {
             r"$h\;[\mathrm{km}]$",
         );
         ax.xticks = ticks.clone();
-        ax.xminor_ticks = vec![];
+        ax.xminor_ticks = noon.clone();
         ax.xticklabels = Some(labels.clone());
         let mut p = Panel::new(Rect::new(20., y, 130., hgt), ax);
         p.push(Layer::Pcolormesh(Field::new(xe.clone(), ye.clone(), cells, scale)?));
