@@ -38,8 +38,9 @@ fn main() -> Result<()> {
     let quiet: Vec<i64> = a[2].split(',').map(day).collect::<Result<_>>()?;
     // Span start at local midnight of SPAN_START (UTC+8).
     let t0 = day(&a[3])? - LOCAL_S;
-    let ndays: i64 = a[4].parse()?;
-    let t1 = t0 + ndays * 86400;
+    // SPAN_DAYS may be fractional (e.g. 6.34 to end at 08 LT, 00 UTC).
+    let ndays: f64 = a[4].parse()?;
+    let t1 = t0 + (ndays * 86400.) as i64;
     let max_cell: f64 = a[5].parse()?;
     let mut profiles: Vec<Profile> = vec![];
     let mut not_converged = 0;
@@ -179,9 +180,9 @@ fn main() -> Result<()> {
     ye.truncate(ye.iter().position(|z| *z >= top).map_or(ye.len(), |i| i + 1));
     let ngd = ye.len() - 1;
     // Noon ticks are labelled up to five days; longer spans show them as minor ticks.
-    let half_day = ndays <= 5;
-    let ticks: Vec<f64> = (0..=2 * ndays).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
-    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays).map(|i| i as f64 + 0.5).collect() };
+    let half_day = ndays <= 5.;
+    let ticks: Vec<f64> = (0..=(2. * ndays).floor() as i64).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
+    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays.ceil() as i64).map(|i| i as f64 + 0.5).filter(|d| *d <= ndays).collect() };
     let labels: Vec<String> = ticks
         .iter()
         .map(|d| {
@@ -220,7 +221,7 @@ fn main() -> Result<()> {
             }
         }
         let mut ax = Axes::new(
-            [0., ndays as f64],
+            [0., ndays],
             [ye[0].max(100.), ye[ngd]],
             if row == 4 { r"$\text{China local time (UTC+8)}$" } else { "" },
             r"$h\;[\mathrm{km}]$",
@@ -236,7 +237,7 @@ fn main() -> Result<()> {
         if let Ok(m) = std::env::var("STORM_MARK_ALT_KM") {
             let z: Vec<f64> = m.split(',').filter_map(|x| x.parse().ok()).collect();
             for (i, h) in z.iter().enumerate() {
-                let mut l = Line::new(vec![[0., *h], [ndays as f64, *h]], "#ffffff");
+                let mut l = Line::new(vec![[0., *h], [ndays, *h]], "#ffffff");
                 l.width_pt = if i == 0 { 1.0 } else { 0.6 };
                 if i > 0 {
                     l.dash = Some("1.2 0.8".into());

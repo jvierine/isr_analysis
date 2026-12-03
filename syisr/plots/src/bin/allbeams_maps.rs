@@ -37,7 +37,8 @@ fn main() -> Result<()> {
     let f = hdf5::File::open(&a[1])?;
     let out = &a[2];
     let t0 = NaiveDate::parse_from_str(&a[3], "%Y%m%d")?.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp() - LOCAL_S;
-    let ndays: i64 = a[4].parse()?;
+    // SPAN_DAYS may be fractional (e.g. 6.34 to end at 08 LT, 00 UTC).
+    let ndays: f64 = a[4].parse()?;
     let max_cell: f64 = a[5].parse()?;
     // ALLBEAMS_SIGMA=1 maps the one-sigma errors instead (Ne as the error of
     // log10 Ne); OUT files then end in _sigma.
@@ -76,9 +77,9 @@ fn main() -> Result<()> {
     beams.sort_by(|x, y| y.el.total_cmp(&x.el).then(x.az.total_cmp(&y.az)));
 
     // Noon ticks are labelled up to five days; longer spans show them as minor ticks.
-    let half_day = ndays <= 5;
-    let ticks: Vec<f64> = (0..=2 * ndays).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
-    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays).map(|i| i as f64 + 0.5).collect() };
+    let half_day = ndays <= 5.;
+    let ticks: Vec<f64> = (0..=(2. * ndays).floor() as i64).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
+    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays.ceil() as i64).map(|i| i as f64 + 0.5).filter(|d| *d <= ndays).collect() };
     let labels: Vec<String> = ticks
         .iter()
         .map(|d| {
@@ -115,7 +116,7 @@ fn main() -> Result<()> {
             let xd = |t: f64| (t - t0 as f64) / 86400.;
             // Columns at each profile's own support; blank columns over gaps.
             let idx: Vec<usize> = (0..np)
-                .filter(|&i| beam.start[i] >= t0 as f64 && beam.start[i] < (t0 + ndays * 86400) as f64)
+                .filter(|&i| beam.start[i] >= t0 as f64 && beam.start[i] < (t0 + (ndays * 86400.) as i64) as f64)
                 .collect();
             let mut xe = vec![xd(beam.start[idx[0]])];
             let mut cols: Vec<Option<usize>> = vec![];
@@ -126,7 +127,7 @@ fn main() -> Result<()> {
                 }
                 let next = idx.get(j + 1).map_or(f64::INFINITY, |&q| beam.start[q]);
                 cols.push(Some(i));
-                xe.push(xd(next.min(beam.start[i] + max_cell).min((t0 + ndays * 86400) as f64)));
+                xe.push(xd(next.min(beam.start[i] + max_cell).min((t0 + (ndays * 86400.) as i64) as f64)));
             }
             let mut ye = beam.edges.clone();
             ye.truncate(ye.iter().position(|z| *z >= 1400.).map_or(ye.len(), |i| i + 1));
@@ -149,7 +150,7 @@ fn main() -> Result<()> {
             let y = top_mm + b as f64 * (hgt + gapy);
             let last = b + 1 == nb;
             let mut ax = Axes::new(
-                [0., ndays as f64],
+                [0., ndays],
                 [ye[0].max(100.), ye[ng]],
                 if last { r"$\text{China local time (UTC+8)}$" } else { "" },
                 r"$h\;[\mathrm{km}]$",

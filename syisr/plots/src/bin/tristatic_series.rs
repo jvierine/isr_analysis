@@ -88,9 +88,10 @@ fn main() -> Result<()> {
     ensure!(a.len() >= 7, "tristatic_series OUT_PREFIX SPAN_START SPAN_DAYS BIN_S SANYA_EXPORT.h5|none FIT.h5...");
     let out = &a[1];
     let t0 = NaiveDate::parse_from_str(&a[2], "%Y%m%d")?.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp() - LOCAL_S;
-    let ndays: i64 = a[3].parse()?;
+    // SPAN_DAYS may be fractional (e.g. 6.34 to end at 08 LT, 00 UTC).
+    let ndays: f64 = a[3].parse()?;
     let bin: f64 = a[4].parse()?;
-    let nb = (ndays as f64 * 86400. / bin).ceil() as usize;
+    let nb = (ndays * 86400. / bin).ceil() as usize;
     let bin_of = |t: f64| -> Option<usize> {
         let b = ((t - t0 as f64) / bin).floor();
         (b >= 0. && b < nb as f64).then_some(b as usize)
@@ -388,9 +389,9 @@ fn main() -> Result<()> {
 
     // Figure.
     // Noon ticks are labelled up to five days; longer spans show them as minor ticks.
-    let half_day = ndays <= 5;
-    let ticks: Vec<f64> = (0..=2 * ndays).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
-    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays).map(|i| i as f64 + 0.5).collect() };
+    let half_day = ndays <= 5.;
+    let ticks: Vec<f64> = (0..=(2. * ndays).floor() as i64).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
+    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays.ceil() as i64).map(|i| i as f64 + 0.5).filter(|d| *d <= ndays).collect() };
     let labels: Vec<String> = ticks.iter().map(|d| {
         let t = DateTime::from_timestamp(t0 + LOCAL_S + (d * 86400.) as i64, 0).unwrap();
         if d.fract() == 0. { format!(r"$\text{{{}}}$", t.format("%d %b")) } else { r"$\text{12:00}$".to_string() }
@@ -475,7 +476,7 @@ fn main() -> Result<()> {
             v
         };
         let last = row + 1 == nr;
-        let mut ax = Axes::new([0., ndays as f64], lim, if last { r"$\text{China local time (UTC+8)}$" } else { "" }, label);
+        let mut ax = Axes::new([0., ndays], lim, if last { r"$\text{China local time (UTC+8)}$" } else { "" }, label);
         ax.xticks = ticks.clone();
         ax.xminor_ticks = noon.clone();
         ax.xticklabels = Some(labels.clone());
@@ -483,7 +484,7 @@ fn main() -> Result<()> {
         ax.yticks = yt;
         let mut p = Panel::new(Rect::new(32., top + row as f64 * (h + gap), 136., h), ax);
         if lim[0] < 0. {
-            p.push(Layer::Line(Line::new(vec![[0., 0.], [ndays as f64, 0.]], "#999999")));
+            p.push(Layer::Line(Line::new(vec![[0., 0.], [ndays, 0.]], "#999999")));
         }
         let mut legend = vec![];
         for (color, shape, name, off, m, e) in series {
