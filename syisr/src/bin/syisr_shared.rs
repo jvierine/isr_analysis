@@ -1,4 +1,6 @@
 //! One MPI task per elapsed window. Checkpoints survive loss of the SSH client.
+//! SYISR_SHARED_COVARIANCE_ONLY=1 with SYISR_JOINT_SEED_ROOT at an accepted
+//! solution evaluates its marginal Gauss-Newton covariance instead of fitting.
 use anyhow::{ensure, Result};
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 use syisr_ac::{
@@ -170,7 +172,8 @@ fn main() -> Result<()> {
             let seedroot = previous.map(|p| p.join("joint-fits")).or_else(|| {
                 std::env::var_os("SYISR_JOINT_SEED_ROOT").map(std::path::PathBuf::from)
             });
-            for (j, nodes) in selected.iter().zip(&mut initial) {
+            let mut seeded = vec![false; selected.len()];
+            for ((j, nodes), seeded) in selected.iter().zip(&mut initial).zip(&mut seeded) {
                 if let Some(root) = &seedroot {
                     if let Ok(v) =
                         campaign::load::<serde_json::Value>(&root.join(format!("{}.h5", j.id)))
@@ -179,6 +182,7 @@ fn main() -> Result<()> {
                             .as_array()
                             .filter(|v| v.len() == nodes.len())
                         {
+                            *seeded = true;
                             for (n, v) in nodes.iter_mut().zip(ctrl) {
                                 n.power_adu2 = v["ne_m3"].as_f64().unwrap() / 1e11;
                                 n.ti_k = v["ti_k"].as_f64().unwrap();
@@ -238,6 +242,52 @@ fn main() -> Result<()> {
                 temporal.neighbors.len()
             );
             let problems: Vec<_> = prepared.iter().map(|p| &p.problem).collect();
+            // SYISR_SHARED_COVARIANCE_ONLY=1: no optimization. The seed root must
+            // hold this window's accepted shared solution (control nodes and H+
+            // coordinates of every beam); the marginal Gauss-Newton covariance is
+            // evaluated there and written into copies of the seed fits.
+            if std::env::var("SYISR_SHARED_COVARIANCE_ONLY").ok().as_deref() == Some("1") {
+                let root = seedroot.clone().ok_or_else(|| anyhow::anyhow!("covariance mode needs SYISR_JOINT_SEED_ROOT"))?;
+                ensure!(seeded.iter().all(|s| *s), "covariance mode: not every beam has a seed solution");
+                let cov = sharedcomposition::shared_covariance(&problems, &initial)?;
+                let x0 = coupled::encode(&initial[reference]);
+                let q = [x0[SHARED[0]], x0[SHARED[1]]];
+                let note = "Marginal Gauss-Newton covariance at the accepted shared solution: robust (Huber) weights, beams independent given the shared H+ height/width, local covariance marginal over those two coordinates; data only (no temporal prior); active H+ bounds held fixed.";
+                for (j, (cols, c)) in selected.iter().zip(&cov.local) {
+                    let mut v: serde_json::Value = campaign::load(&root.join(format!("{}.h5", j.id)))?;
+                    let m = 6 * v["control_nodes"].as_array().map_or(0, |a| a.len());
+                    ensure!(cols.iter().all(|&i| i < m), "covariance column beyond control nodes");
+                    let mut full = vec![0f64; m * m];
+                    for (a, &ia) in cols.iter().enumerate() {
+                        for (b, &ib) in cols.iter().enumerate() {
+                            full[ia + ib * m] = c[(a, b)];
+                        }
+                    }
+                    v["nominal_fit"]["transformed_covariance"] = serde_json::json!(full);
+                    v["nominal_fit"]["uncertainty"] = serde_json::json!(note);
+                    v["shared_h_covariance"] = serde_json::json!(cov.shared);
+                    v["shared_h_active_bounds"] = serde_json::json!(cov.active_bounds);
+                    let sig: Vec<f64> = v["gates"].as_array().map_or(vec![], |g| g.iter().map(|g| {
+                        let z = g["altitude_km"].as_f64().unwrap_or(f64::NAN);
+                        let (_, d) = shape.evaluate(z, q);
+                        let var: f64 = (0..2).map(|i| (0..2).map(|k| d[i] * cov.shared[i][k] * d[k]).sum::<f64>()).sum();
+                        var.max(0.).sqrt()
+                    }).collect());
+                    v["gate_h_fraction_sigma"] = serde_json::json!(sig);
+                    campaign::save(&out.join("joint-fits").join(format!("{}.h5", j.id)), &v)?;
+                }
+                let sw = root.parent().map(|r| r.join("shared-windows").join(format!("{time}.h5")));
+                let mut w: serde_json::Value = match sw.filter(|p| p.exists()) {
+                    Some(p) => campaign::load(&p)?,
+                    None => serde_json::json!({"start":time}),
+                };
+                w["shared_h_covariance"] = serde_json::json!(cov.shared);
+                w["shared_h_active_bounds"] = serde_json::json!(cov.active_bounds);
+                w["uncertainty"] = serde_json::json!(note);
+                campaign::save(&out.join("shared-windows").join(format!("{time}.h5")), &w)?;
+                eprintln!("SHARED_COVARIANCE {time} beams={} q={q:?} sigma_q=[{:.4},{:.4}] active={:?}", selected.len(), cov.shared[0][0].sqrt(), cov.shared[1][1].sqrt(), cov.active_bounds);
+                return Ok(());
+            }
             let solver=if std::env::var_os("SYISR_LBFGS").is_some(){sharedcomposition::solve_lbfgs}else{sharedcomposition::solve_checkpointed};
             let optimize_started=std::time::Instant::now();
             let solution = solver(
