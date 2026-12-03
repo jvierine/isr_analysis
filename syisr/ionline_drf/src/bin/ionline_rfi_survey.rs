@@ -39,6 +39,8 @@ const EDGE_GUARD_HZ: f64 = 200e3;
 const FLOOR_HALF_HZ: f64 = 500e3;
 const SIGMAS: f64 = 6.;
 const CHANNEL_HZ: f64 = 200e3;
+/// Display floor for occupancy on log axes: one sample in 1024 is ~0.1 %.
+const OCC_FLOOR: f64 = 0.05;
 
 /// Averaged periodograms of one sample time, one entry per receiver centre.
 struct Sample {
@@ -376,7 +378,7 @@ fn main() -> Result<()> {
         }
     }
     let mut f = Figure::new(IntendedUse::ArticleWide);
-    f.height_mm = 190.;
+    f.height_mm = 238.;
     let scale = f.scale(Scale::new([-1., 15.], Normalization::Linear, ColorMap::storm())?);
     let first = (ye[0] / 3.).ceil() as i64 * 3;
     let yt: Vec<f64> = (0..).map(|i| (first + 3 * i) as f64).take_while(|h| *h <= ye[nt]).collect();
@@ -415,24 +417,22 @@ fn main() -> Result<()> {
                     out.push(vec![]);
                 }
             } else {
-                out.last_mut().unwrap().push([fmhz(*a), 100. * b]);
+                out.last_mut().unwrap().push([fmhz(*a), (100. * b).max(OCC_FLOOR)]);
             }
         }
         out.retain(|s| !s.is_empty());
         out
     };
-    let mut pb = Panel::new(
-        Rect::new(20., 104., 130., 34.),
-        Axes::new(xr, [0., 100.], flabel, r"$\text{occupancy}\;[\%]$"),
-    );
+    let mut axb = Axes::new(xr, [OCC_FLOOR, 100.], flabel, r"$\text{occupancy}\;[\%]$");
+    axb.set_yscale(AxisScale::Log10)?;
+    let mut pb = Panel::new(Rect::new(20., 104., 130., 34.), axb);
     for s in segs(&freq, &occupancy) {
         pb.push(Layer::Line(Line::series(s, 0)));
     }
     f.panels.push(pb);
-    let mut pc = Panel::new(
-        Rect::new(20., 152., 130., 34.),
-        Axes::new(xr, [0., 100.], r"$\text{transmitter frequency}\;[\mathrm{MHz}]$", r"$\text{channel occupancy}\;[\%]$"),
-    );
+    let mut axc = Axes::new(xr, [OCC_FLOOR, 100.], flabel, r"$\text{channel occupancy}\;[\%]$");
+    axc.set_yscale(AxisScale::Log10)?;
+    let mut pc = Panel::new(Rect::new(20., 152., 130., 34.), axc);
     // One step per channel, +-100 kHz wide.
     for s in segs(&ch_f, &ch_occ) {
         let w = CHANNEL_HZ / 2e6;
@@ -440,6 +440,30 @@ fn main() -> Result<()> {
         pc.push(Layer::Line(Line::series(st, 0)));
     }
     f.panels.push(pc);
+    // d) Time-median PSD of each receiver band, relative to its inner-band median.
+    let mut pd = Panel::new(
+        Rect::new(20., 200., 130., 34.),
+        Axes::new(xr, [-12., 12.], flabel, r"$\text{median PSD}\;[\mathrm{dB}]$"),
+    );
+    for (b, c) in centres.iter().enumerate() {
+        let med: Vec<f64> = (0..NFFT)
+            .map(|k| {
+                let mut v: Vec<f64> = samples.iter().map(|s| s.bands[b].1[k]).collect();
+                let m = v.len() / 2;
+                *v.select_nth_unstable_by(m, f64::total_cmp).1
+            })
+            .collect();
+        let mut inner: Vec<f64> = (0..NFFT).filter(|&k| usable[k] && rel_f[k].abs() < 4e6).map(|k| med[k]).collect();
+        let m = inner.len() / 2;
+        let refv = *inner.select_nth_unstable_by(m, f64::total_cmp).1;
+        let pts: Vec<[f64; 2]> = (0..NFFT)
+            .filter(|&k| rel_f[k].abs() >= DC_GUARD_HZ)
+            .map(|k| [fmhz(c + rel_f[k]), (10. * (med[k] / refv).log10()).clamp(-12., 12.)])
+            .collect();
+        pd.plot(pts, format!(r"$\text{{centre {:.0} MHz}}$", c / 1e6));
+    }
+    f.panels.push(pd);
+    f.labels.push(Label::new(r"$d)$", 6., 196.));
     f.labels.push(Label::new(r"$a)$", 6., 4.));
     f.labels.push(Label::new(r"$b)$", 6., 100.));
     f.labels.push(Label::new(r"$c)$", 6., 148.));
