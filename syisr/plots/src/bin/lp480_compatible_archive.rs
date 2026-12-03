@@ -54,13 +54,103 @@ struct Profile {
     h_bound: u8,
 }
 
+fn write_window(input: &Path, output: &Path, profiles: Vec<((u16, u16), Profile)>) -> Result<()> {
+    ensure!(profiles.len() == 9, "unexpected window beam count");
+    let dest = output.join(input.file_name().context("input filename")?);
+    let temp = dest.with_extension("partial.h5");
+    std::fs::copy(input, &temp)?;
+    let file = File::open_rw(&temp)?;
+    attr(&file, "profile_schema", "syisr-per-window-beams-v1")?;
+    attr(&file, "velocity_sign", "Positive toward radar")?;
+    attr(
+        &file,
+        "uncertainty_method",
+        "Provisional local data-only Huber-weighted Jacobian; fixed gain and background; correlated errors not calibrated.",
+    )?;
+    for ((az, el), p) in profiles {
+        let g = file.create_group(&format!(
+            "beam_az{}_el{}",
+            (100. * p.az).round() as i32,
+            (100. * p.el).round() as i32
+        ))?;
+        for (key, value) in [
+            ("azimuth_deg", p.az),
+            ("elevation_deg", p.el),
+            ("profile_start_utc_unix_s", p.start as f64),
+            ("profile_end_utc_unix_s", p.end as f64),
+        ] {
+            g.new_attr::<f64>().create(key)?.write_scalar(&value)?;
+        }
+        attr(&g, "header_angle_codes", &format!("az{az}_el{el}"))?;
+        attr(&g, "fit_status", p.status.as_str())?;
+        let n = p.z.len();
+        write(&g, "altitude_km", &p.z, &[n], "km")?;
+        let slant: Vec<_> = p.z.iter().map(|h| range(*h, p.el)).collect();
+        write(&g, "slant_range_km", &slant, &[n], "km")?;
+        let edges: Vec<_> = std::iter::once(p.z[0] - (p.z[1] - p.z[0]) / 2.)
+            .chain(p.z.windows(2).map(|w| (w[0] + w[1]) / 2.))
+            .chain(std::iter::once(p.z[n - 1] + (p.z[n - 1] - p.z[n - 2]) / 2.))
+            .collect();
+        write(&g, "altitude_edges_km", &edges, &[n + 1], "km")?;
+        for (name, value) in [
+            ("reduced_chi_square", p.chi),
+            ("converged", f64::from(p.converged)),
+            ("h_fraction_bound_active", f64::from(p.h_bound)),
+            ("density_gain", f64::NAN),
+            (
+                "transmit_power_failure",
+                if (1715160600..1715171400).contains(&p.start) {
+                    1.
+                } else {
+                    0.
+                },
+            ),
+        ] {
+            let dataset = g.new_dataset::<f64>().shape(()).create(name)?;
+            dataset.write_scalar(&value)?;
+            attr(&dataset, "units", "1")?;
+        }
+        let gain = g.dataset("density_gain")?;
+        attr(
+            &gain,
+            "description",
+            "Gain already applied; numerical coefficient unavailable in the archived fit snapshot.",
+        )?;
+        write(&g, "h_fraction_prescribed", &p.prescribed, &[n], "1")?;
+        for (i, (param, _, sigma, unit)) in FIELDS.iter().enumerate() {
+            for (offset, name) in [*param, *sigma].into_iter().enumerate() {
+                let values = &p.values[2 * i + offset];
+                write(&g, name, values, &[n], unit)?;
+                let stored = g.dataset(name)?.read_raw::<f64>()?;
+                ensure!(
+                    stored
+                        .iter()
+                        .zip(values)
+                        .all(|(a, b)| a == b || (a.is_nan() && b.is_nan())),
+                    "round-trip mismatch for {name}"
+                );
+            }
+        }
+    }
+    file.close()?;
+    std::fs::rename(temp, dest)?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().collect();
     ensure!(
-        args.len() == 3,
-        "usage: lp480_compatible_archive H5_DIRECTORY OUTPUT"
+        args.len() == 3 || (args.len() == 4 && args[3] == "--per-window"),
+        "usage: lp480_compatible_archive H5_DIRECTORY OUTPUT [--per-window]"
     );
     let out = Path::new(&args[2]);
+    let per_window = args.len() == 4;
+    if per_window {
+        ensure!(
+            Path::new(&args[1]).canonicalize()? != out.canonicalize()?,
+            "use a separate output directory"
+        );
+    }
     let mut beams = BTreeMap::<(u16, u16), Vec<Profile>>::new();
     let mut n = 0;
     for entry in std::fs::read_dir(&args[1])? {
@@ -81,6 +171,7 @@ fn main() -> Result<()> {
         );
         let q = numbers(&fit["shared_parameters"])?;
         let h_bound = q[..2].iter().any(|x| *x <= 1e-8 || *x >= 1. - 1e-8) as u8;
+        let mut window = Vec::new();
         for b in fit["beams"].as_array().context("beams array")? {
             let id = b["id"].as_str().context("beam ID")?;
             let az = b["azimuth_deg"].as_f64().context("azimuth")?;
@@ -113,7 +204,7 @@ fn main() -> Result<()> {
                 values.iter().all(|x| x.len() == z.len()),
                 "invalid profile length"
             );
-            beams.entry(key).or_default().push(Profile {
+            let profile = Profile {
                 az,
                 el,
                 start,
@@ -125,14 +216,26 @@ fn main() -> Result<()> {
                 converged: (status == "converged") as u8,
                 status: VarLenUnicode::from_str(status)?,
                 h_bound,
-            });
+            };
+            if per_window {
+                window.push((key, profile));
+            } else {
+                beams.entry(key).or_default().push(profile);
+            }
+        }
+        if per_window {
+            write_window(&path, out, window)?;
         }
         n += 1;
     }
     ensure!(
-        n == 574 && beams.len() == 9,
+        n == 574 && (per_window || beams.len() == 9),
         "unexpected archive coverage {n}"
     );
+    if per_window {
+        println!("Verified {n} windows on the uniform per-window schema");
+        return Ok(());
+    }
     let temp = out.with_extension("partial.h5");
     let f = File::create(&temp)?;
     attr(&f, "schema", "syisr-beam-major-30min-v1")?;
