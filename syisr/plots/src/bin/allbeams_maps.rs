@@ -7,6 +7,7 @@
 //! from its start to the next profile's start, at most MAX_CELL_S; longer
 //! gaps stay blank. The span starts at local midnight of SPAN_START (UTC+8).
 //! H+ is zero at and below 500 km by model construction and is drawn as such.
+//! ALLBEAMS_SIGMA=1 maps the one-sigma errors (OUT_PREFIX_sigma_*).
 use anyhow::{ensure, Result};
 use chrono::{DateTime, NaiveDate};
 use rustplotlib::*;
@@ -38,7 +39,11 @@ fn main() -> Result<()> {
     let t0 = NaiveDate::parse_from_str(&a[3], "%Y%m%d")?.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp() - LOCAL_S;
     let ndays: i64 = a[4].parse()?;
     let max_cell: f64 = a[5].parse()?;
+    // ALLBEAMS_SIGMA=1 maps the one-sigma errors instead (Ne as the error of
+    // log10 Ne); OUT files then end in _sigma.
+    let sigma = std::env::var("ALLBEAMS_SIGMA").ok().as_deref() == Some("1");
     let names = ["ne_m3", "te_k", "ti_k", "velocity_m_s", "h_fraction"];
+    let snames = ["ne_sigma_m3", "te_sigma_k", "ti_sigma_k", "velocity_sigma_m_s", "h_fraction_sigma"];
     let mut beams = vec![];
     for name in f.member_names()? {
         if !name.starts_with("beam_") {
@@ -46,9 +51,14 @@ fn main() -> Result<()> {
         }
         let g = f.group(&name)?;
         let mut fields = vec![];
-        for n in names {
+        for (n, sn) in names.iter().zip(snames) {
             let mut v: Vec<f64> = g.dataset(n)?.read_raw()?;
-            if n == "ne_m3" {
+            if sigma {
+                let e: Vec<f64> = g.dataset(sn)?.read_raw()?;
+                v = if *n == "ne_m3" {
+                    v.iter().zip(&e).map(|(x, e)| if *x > 0. { e / (x * std::f64::consts::LN_10) } else { f64::NAN }).collect()
+                } else { e };
+            } else if *n == "ne_m3" {
                 v.iter_mut().for_each(|x| *x = if *x > 0. { x.log10() } else { f64::NAN });
             }
             fields.push(v);
@@ -82,6 +92,15 @@ fn main() -> Result<()> {
     ];
     let nb = beams.len();
     let (top_mm, hgt, gapy) = (4., 19., 5.5);
+    let sparams: [(&str, &str, [f64; 2], ColorMap, Vec<f64>); 5] = [
+        ("ne", r"$\sigma(\log_{10} N_e)$", [0., 0.1], ColorMap::storm(), vec![0., 0.05, 0.1]),
+        ("te", r"$\sigma(T_e)\;[\mathrm{K}]$", [0., 300.], ColorMap::storm(), vec![0., 100., 200., 300.]),
+        ("ti", r"$\sigma(T_i)\;[\mathrm{K}]$", [0., 200.], ColorMap::storm(), vec![0., 100., 200.]),
+        ("vi", r"$\sigma(v_i)\;[\mathrm{m\,s^{-1}}]$", [0., 100.], ColorMap::storm(), vec![0., 50., 100.]),
+        ("h", r"$\sigma(\mathrm{H^+}$ fraction$)$", [0., 0.1], ColorMap::storm(), vec![0., 0.05, 0.1]),
+    ];
+    let params = if sigma { sparams } else { params };
+    let out = if sigma { format!("{out}_sigma") } else { out.to_string() };
     for (k, (tag, label, lim, cmap, cticks)) in params.into_iter().enumerate() {
         let mut fig = Figure::new(IntendedUse::ArticleWide);
         fig.height_mm = top_mm + nb as f64 * (hgt + gapy) + 10.;
