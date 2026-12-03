@@ -135,11 +135,12 @@ pub fn scatter(p: &V<f64>, tx: &Site, rx: &Site, frequency_hz: f64, year: f64) -
 }
 /// Rows mapping a local ENU velocity to (perpendicular east, perpendicular
 /// north, parallel to B): perpendicular east is horizontal and normal to B,
-/// perpendicular north completes the right-handed set with B-hat.
+/// perpendicular north is perpendicular-east x B-hat, which points upward and
+/// northward (meridional, normal to B) in the northern hemisphere.
 pub fn magnetic_axes(b_enu: [f64; 3]) -> [[f64; 3]; 3] {
     let b = V::new(b_enu[0], b_enu[1], b_enu[2]);
     let pe = V::new(b.y, -b.x, 0.).normalize();
-    let pn = b.cross(&pe).normalize();
+    let pn = pe.cross(&b).normalize();
     [[pe.x, pe.y, pe.z], [pn.x, pn.y, pn.z], [b.x, b.y, b.z]]
 }
 
@@ -168,6 +169,13 @@ mod tests {
         let path = path_km(&SANYA, 0., 90., 1., 350., &DANZHOU);
         let r = range_for_path(&SANYA, 0., 90., 1., path, &DANZHOU).unwrap();
         assert!((r - 350.).abs() < 1e-6);
+    }
+    #[test]
+    fn perpendicular_north_points_up_and_north() {
+        // Sanya-like field: northward and downward, dip about 15 deg.
+        let (c, s) = (15f64.to_radians().cos(), 15f64.to_radians().sin());
+        let ax = magnetic_axes([0., c, -s]);
+        assert!(ax[0][0] > 0.99 && ax[1][1] > 0. && ax[1][2] > 0.9);
     }
     #[test]
     fn steering_scale_moves_beam_off_broadside() {
