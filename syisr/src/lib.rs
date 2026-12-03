@@ -48,3 +48,4 @@ pub mod lp480_receiver;
 pub mod lower_hybrid;
 
 pub mod lfm_geometry;
+pub mod sanya;

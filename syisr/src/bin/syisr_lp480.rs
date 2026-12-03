@@ -5,7 +5,7 @@ use syisr_ac::{campaign, lp480};
 fn main() -> Result<()> {
     let a: Vec<_> = std::env::args().collect();
     ensure!(
-        a.len() >= 4,
+        a.len() >= 4 || (a.len() == 3 && a[1] == "calibrate"),
         "index RAW OUT_H5 | prepare INDEX_H5 OUTPUT_DIR"
     );
     match a[1].as_str() {

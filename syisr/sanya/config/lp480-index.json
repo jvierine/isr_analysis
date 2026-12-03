@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "radar_hz": 430200000,
+  "brownian": null,
+  "operation": {
+    "type": "lp480_index",
+    "raw": "raw/LP480",
+    "index": "may-input/index.h5",
+    "raw_delay_us": 162.0,
+    "header_utc_offset_s": 28800
+  }
+}

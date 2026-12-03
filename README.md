@@ -182,6 +182,8 @@ picked up automatically.
 The Rust [range–Doppler estimator](crates/range-doppler) handles configurable
 within-pulse spectra, overlapping fast-time gates, UTC integration windows and
 signed-spectrum normalization. It has no instrument file-format dependencies.
+Start with the [Sanya ion-line analysis guide](syisr/sanya/) for alternating-code, LP480 and tri-static JSON recipes, including near-perpendicular spectra and full-profile fitting.
+
 The [SYISR uncoded-long-pulse driver](syisr/lower_hybrid) handles SYISR binary
 records, experiment checks, beam geometry, transient screening and HDF5 products.
 Animation export uses Rustplotlib's reusable streaming `AnimationWriter` API.

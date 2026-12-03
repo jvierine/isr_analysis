@@ -14,6 +14,7 @@ libm = "0.2"
 nalgebra = "0.33"
 rayon = "1"
 rustfft = "6.4"
+tempfile = "3"
 hdf5 = { package = "hdf5-metno", version = "0.12" }
 rdigital_rf = { git = "https://github.com/jvierine/rdigital_rf", rev = "3aa6d63" }
 libc = "0.2"

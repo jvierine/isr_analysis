@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "radar_hz": 430200000,
+  "brownian": {
+    "beam_fwhm_deg": 1.0,
+    "angle_samples": 24,
+    "step_hz": 10.0,
+    "electron_parallel_s": 183.0,
+    "electron_perp_s": 312.0,
+    "proton_collision_s": 11.64,
+    "heavy_collision_s": 2.07
+  },
+  "operation": {
+    "type": "tristatic",
+    "output": "common-volume.h5",
+    "sanya": "ac-input",
+    "joint": "ac-joint",
+    "danzhou": "DZ",
+    "wenchang": "WC",
+    "table_hz": 440000000,
+    "danzhou_raw_delay_us": 162.0,
+    "wenchang_raw_delay_us": 162.0,
+    "search_half_width_km": 40.0,
+    "last_lag": 40,
+    "peak_fraction": 0.0,
+    "min_snr": 3.0
+  }
+}

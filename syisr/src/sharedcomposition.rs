@@ -370,6 +370,7 @@ fn optimizer_context(
         serde_json::to_value((shape, prior))?
     };
     let mut context = context;
+    if let Some(m)=crate::sanya::config::configured_model()? {context=serde_json::json!({"legacy_objective":context,"brownian":m,"radar_hz":crate::theory::radar_frequency_hz()});}
     if std::env::var_os("SYISR_LP480_TOP_KM").is_some() {
         context["lp480_top_km"] = serde_json::json!(crate::lp480::configured_top_km());
     }

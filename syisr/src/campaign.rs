@@ -65,6 +65,7 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         .with_data(&serde_json::to_vec(value)?)
         .deflate(4)
         .create("json_utf8")?;
+    crate::sanya::config::write_recipe(&f)?;
     drop(f);
     fs::rename(tmp, path)?;
     Ok(())

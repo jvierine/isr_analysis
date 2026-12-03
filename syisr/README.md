@@ -1,5 +1,7 @@
 # SYISR alternating-code campaign analysis
 
+Start with the [Sanya analysis guide](sanya/README.md) for JSON recipes, calibrated range geometry and near-perpendicular fitting.
+
 Rust implementation: `syisr_ac index`, `decode`, `fit`, `status`.
 Scientific products and exact voltage masks are HDF5 and excluded from Git.
 

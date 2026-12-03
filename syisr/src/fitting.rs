@@ -48,6 +48,8 @@ pub struct Profile {
     /// Receiver response model of the lag kernel; absent in earlier fits (noise-ACF taps).
     #[serde(default)]
     pub response_model: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub brownian: Option<crate::sanya::config::Brownian>,
 }
 fn gram(codes: &[Vec<f64>]) -> Vec<f64> {
     let mut g = vec![0.; 1024 * 1024];
@@ -571,7 +573,7 @@ pub fn fit(
                     .collect()
             })
             .collect();
-        let theory = match Theory::from_beam(range, job.az, job.el, 500.) {
+        let theory = match Theory::from_beam_at_year(range, job.az, job.el, 500.,crate::lp480::decimal_year(job.start as i64)?) {
             Ok(mut t) => {
                 if let Some(h) = crate::iri_composition::heavy_fractions(
                     root,
@@ -804,7 +806,7 @@ pub fn fit(
     if let Some(gain) = gain {
         for (i, g) in gates.iter_mut().enumerate() {
             if let Some(n) = &g.node {
-                if let Ok(mut t) = Theory::from_beam(g.range_km, job.az, job.el, 500.) {
+                if let Ok(mut t) = Theory::from_beam_at_year(g.range_km, job.az, job.el, 500.,crate::lp480::decimal_year(job.start as i64)?) {
                     if let Some(h) = crate::iri_composition::heavy_fractions(
                         root,
                         0.5 * (job.start + job.end),
@@ -838,7 +840,7 @@ pub fn fit(
             g.flags.push("no_empirical_density_calibration".into());
         }
     }
-    let result=Profile{schema:"syisr-ac-native-adaptive-profile-v2".into(),job:job.clone(),exposure_s:exposure,cycles:nc,screen_fraction:masked as f64/total as f64,calibration_gain:gain,calibration_fractional_error:fraction,gates,bootstrap:"Complete64-code cycles in4-cycle blocks,never across dwells;all nuisance parameters refit;50percent covariance shrinkage;empirical gain scatter with15percent systematic floor; common final gain;conditional on H/O model and receiver response;not absolute confidence calibration".into(),source_dwells:job.dwells.clone(),altitude_edges_km:dwells[0].altitude_edges_km.clone(),response_model:Some(match &fir{Some(f)=>format!("receiver FIR ({} taps at {} Hz) on rectangular bauds, continuous delay; all lags",f.taps.len(),f.input_rate_hz),None=>"noise-ACF taps on sample-cell bauds".into()})};
+    let result=Profile{brownian:crate::sanya::config::configured_model()?,schema:"syisr-ac-native-adaptive-profile-v2".into(),job:job.clone(),exposure_s:exposure,cycles:nc,screen_fraction:masked as f64/total as f64,calibration_gain:gain,calibration_fractional_error:fraction,gates,bootstrap:"Complete64-code cycles in4-cycle blocks,never across dwells;all nuisance parameters refit;50percent covariance shrinkage;empirical gain scatter with15percent systematic floor; common final gain;conditional on H/O model and receiver response;not absolute confidence calibration".into(),source_dwells:job.dwells.clone(),altitude_edges_km:dwells[0].altitude_edges_km.clone(),response_model:Some(match &fir{Some(f)=>format!("receiver FIR ({} taps at {} Hz) on rectangular bauds, continuous delay; all lags",f.taps.len(),f.input_rate_hz),None=>"noise-ACF taps on sample-cell bauds".into()})};
     save(&root.join("fits").join(format!("{}.h5", job.id)), &result)?;
     let _ = c;
     Ok(result)
