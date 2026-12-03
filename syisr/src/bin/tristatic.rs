@@ -20,10 +20,12 @@
 //! complete-cycle scatter: correlations pooled per site, beam and UTC hour
 //! (shrunk), scaled by the dwell's own standard deviations; used to whiten each
 //! site's residuals; sites independent. A remote
-//! site's window is the contiguous run of gates around the echo peak, searched
-//! within SEARCH_KM (default 40) of the delay-corrected predicted half-path,
-//! whose 3-gate smoothed lag 1-3 power stays at or above FRAC (default 0.25)
-//! of that peak. Each window maps to a transmit-range interval on the Sanya
+//! site's window holds every gate with information about the common-volume
+//! scatter: the contiguous run around the echo peak (searched within SEARCH_KM,
+//! default 40, of the delay-corrected predicted half-path) whose 3-gate
+//! smoothed lag 1-3 power is above the profile's noise + 3 sigma (and at least
+//! FRAC, default 0, of the peak); its lag products are averaged with weights
+//! proportional to the excess echo power (matched weighting). Each window maps to a transmit-range interval on the Sanya
 //! beam (bistatic path 2r - cD); Sanya uses its gates over the union of the
 //! two intervals. The scattering geometry of a site is evaluated at the
 //! power-weighted transmit-range centroid of its window. The remote raw
@@ -145,7 +147,7 @@ fn pooled_whiten(pool: &Pool, sd: &[f64], n: usize) -> Option<(DMatrix<f64>, f64
 /// Schaefer-Strimmer (2005) optimal intensity (few cycles per dwell compared
 /// with 2 nl), then rescaled by the sample standard deviations and divided by
 /// the number of cycles.
-fn lag_products(p: &ProductDwell, gates: &[usize], nl: usize) -> Option<Lags> {
+fn lag_products(p: &ProductDwell, gates: &[usize], weights: Option<&[f64]>, nl: usize) -> Option<Lags> {
     let ng = p.ranges.len();
     let nc = p.cycles;
     if nc < 4 || gates.is_empty() {
@@ -153,17 +155,26 @@ fn lag_products(p: &ProductDwell, gates: &[usize], nl: usize) -> Option<Lags> {
     }
     let mut per = vec![vec![C::default(); nl]; nc];
     let mut okc = vec![true; nc];
+    // Gate weights (uniform, or proportional to the expected echo power).
+    let wts: Vec<f64> = match weights {
+        Some(w) => w.to_vec(),
+        None => vec![1.; gates.len()],
+    };
+    let wsum: f64 = wts.iter().sum();
+    if !(wsum > 0.) || wts.len() != gates.len() {
+        return None;
+    }
     for c in 0..nc {
         for l in 0..nl {
             let mut s = C::default();
-            for &g in gates {
+            for (&g, &w) in gates.iter().zip(&wts) {
                 let i = c * ng * NL + g * NL + l;
                 if !p.valid[i] {
                     okc[c] = false;
                 }
-                s += C::new(p.values[i][0], p.values[i][1]);
+                s += C::new(p.values[i][0], p.values[i][1]) * w;
             }
-            per[c][l] = s / gates.len() as f64;
+            per[c][l] = s / wsum;
         }
     }
     let rows: Vec<&Vec<C>> = per.iter().zip(&okc).filter(|(_, o)| **o).map(|(r, _)| r).collect();
@@ -211,9 +222,13 @@ fn lag_products(p: &ProductDwell, gates: &[usize], nl: usize) -> Option<Lags> {
     let adjacent_correlation = (0..nl - 1).map(|q| r[(2 * q, 2 * q + 2)]).sum::<f64>() / (nl - 1).max(1) as f64;
     Some(Lags { mean, se, whiten, shrinkage, adjacent_correlation, sd, standardized: w })
 }
-/// Contiguous echo window: (gates, power-weighted half-path, peak power over
-/// noise, 3-gate smoothed lag 1-3 power profile, its noise level).
-fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Option<(Vec<usize>, f64, f64, Vec<f64>, f64)> {
+/// Echo window around the peak of the 3-gate smoothed lag 1-3 power within
+/// `search` km of `centre`: every contiguous gate whose smoothed power is above
+/// the profile's noise level + 3 sigma (median and 1.4826 MAD of gates more
+/// than 150 km from the peak; single-gate dips bridged) and at least `frac` of
+/// the peak. Returns (gates, power-weighted range, peak power over noise,
+/// smoothed profile, noise level, gate weights = smoothed excess power).
+fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Option<(Vec<usize>, f64, f64, Vec<f64>, f64, Vec<f64>)> {
     let (ng, nc) = (p.ranges.len(), p.cycles);
     if nc < 4 { return None; }
     let mut pw = vec![0.; ng];
@@ -231,14 +246,26 @@ fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Optio
         pw[a..b].iter().sum::<f64>() / (b - a) as f64
     }).collect();
     let pk = (0..ng).filter(|&g| (p.ranges[g] - centre).abs() <= search).max_by(|&a, &b| sm[a].total_cmp(&sm[b]))?;
-    if sm[pk] <= 0. { return None; }
+    let mut far: Vec<f64> = (0..ng).filter(|&g| (p.ranges[g] - p.ranges[pk]).abs() > 150.).map(|g| sm[g]).collect();
+    far.sort_by(f64::total_cmp);
+    let (base, thr) = if far.len() >= 10 {
+        let med = far[far.len() / 2];
+        let mut dev: Vec<f64> = far.iter().map(|x| (x - med).abs()).collect();
+        dev.sort_by(f64::total_cmp);
+        (med, med + 3. * 1.4826 * dev[dev.len() / 2])
+    } else {
+        (0., 0.)
+    };
+    if sm[pk] <= thr { return None; }
+    let keep = |g: usize| sm[g] > thr && sm[g] >= frac * sm[pk];
     let (mut lo, mut hi) = (pk, pk);
-    while lo > 0 && sm[lo - 1] >= frac * sm[pk] { lo -= 1; }
-    while hi + 1 < ng && sm[hi + 1] >= frac * sm[pk] { hi += 1; }
+    while lo > 0 && (keep(lo - 1) || (lo > 1 && keep(lo - 2))) { lo -= 1; }
+    while hi + 1 < ng && (keep(hi + 1) || (hi + 2 < ng && keep(hi + 2))) { hi += 1; }
     let gates: Vec<usize> = (lo..=hi).collect();
-    let w: f64 = gates.iter().map(|&g| pw[g].max(0.)).sum();
-    let r = gates.iter().map(|&g| pw[g].max(0.) * p.ranges[g]).sum::<f64>() / w.max(1e-300);
-    Some((gates, r, sm[pk] / noise, sm, noise))
+    let weights: Vec<f64> = gates.iter().map(|&g| (sm[g] - base).max(0.)).collect();
+    let w: f64 = weights.iter().sum();
+    let r = gates.iter().zip(&weights).map(|(&g, w)| w * p.ranges[g]).sum::<f64>() / w.max(1e-300);
+    Some((gates, r, sm[pk] / noise, sm, noise, weights))
 }
 fn load_remote(root: &str) -> Result<(Campaign, Site)> {
     Ok((campaign::load(&Path::new(root).join("campaign.h5"))?, station(root)?))
@@ -455,14 +482,14 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 let path = tri::path_km(&SANYA, *taz, *tel, steer, t_x, site);
                 let half = 0.5 * (path + CKM_US * delays[s]);
                 let prod: ProductDwell = campaign::load(&decoded(remotes[s], rd.id))?;
-                let (gates, r_c, peak_snr, prof, pnoise) = signal_window(&prod, half, search, frac).ok_or_else(|| anyhow!("no remote echo"))?;
+                let (gates, r_c, peak_snr, prof, pnoise, gw) = signal_window(&prod, half, search, frac).ok_or_else(|| anyhow!("no remote echo"))?;
                 profs.push((prod.ranges.clone(), prof.iter().map(|x| x / pnoise).collect::<Vec<f64>>(), [prod.ranges[gates[0]], prod.ranges[*gates.last().unwrap()], half]));
                 let tx_of = |r: f64| tri::range_for_path(&SANYA, *taz, *tel, steer, 2. * r - CKM_US * delays[s], site);
                 let (t_lo, t_hi) = (tx_of(prod.ranges[gates[0]])?, tx_of(prod.ranges[*gates.last().unwrap()])?);
                 span = (span.0.min(t_lo), span.1.max(t_hi));
                 let t = tx_of(r_c)?;
                 let p = tri::point(&SANYA, *taz, *tel, steer, t);
-                let lags = lag_products(&prod, &gates, nl).ok_or_else(|| anyhow!("remote lag products"))?;
+                let lags = lag_products(&prod, &gates, Some(&gw), nl).ok_or_else(|| anyhow!("remote lag products"))?;
                 let sct = tri::scatter(&p, &SANYA, site, FREQ, YEAR)?;
                 cv.push(t);
                 extra.extend([t, tri::altitude_km(&p), miss, sct.k, sct.aspect_deg, sct.bistatic_angle_deg, sct.k_enu[0], sct.k_enu[1], sct.k_enu[2],
@@ -478,7 +505,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
             if sg.is_empty() {
                 sg.push((0..sp.ranges.len()).min_by(|&a, &b| (sp.ranges[a] - t_cv).abs().total_cmp(&(sp.ranges[b] - t_cv).abs())).unwrap());
             }
-            let mut slags = lag_products(&sp, &sg, nl).ok_or_else(|| anyhow!("Sanya lag products"))?;
+            let mut slags = lag_products(&sp, &sg, None, nl).ok_or_else(|| anyhow!("Sanya lag products"))?;
             let key = |site: u8| -> Key { (site, (d.az * 10.).round() as i64, (d.el * 10.).round() as i64, (mid / 3600.).floor() as i64) };
             match pooled {
                 None => {
@@ -503,9 +530,9 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                     }
                 }
             }
-            if let Some((_, _, _, prof, pnoise)) = signal_window(&sp, t_cv, 1., 0.) {
-                profs.insert(0, (sp.ranges.clone(), prof.iter().map(|x| x / pnoise).collect(), [sp.ranges[sg[0]], sp.ranges[*sg.last().unwrap()], t_cv]));
-            }
+            // Sanya diagnostic profile (always inserted first, so site order holds).
+            let sprof = signal_window(&sp, t_cv, 1e9, 0.).map_or(vec![f64::NAN; sp.ranges.len()], |(_, _, _, prof, pnoise, _)| prof.iter().map(|x| x / pnoise).collect());
+            profs.insert(0, (sp.ranges.clone(), sprof, [sp.ranges[sg[0]], sp.ranges[*sg.last().unwrap()], t_cv]));
             let ssct = tri::scatter(&p, &SANYA, &SANYA, FREQ, YEAR)?;
             // Ne and H+ from the Sanya full-profile fit at the common volume.
             let job = job_of.get(&d.id).ok_or_else(|| anyhow!("no visit job"))?;
@@ -600,6 +627,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 row.extend([x[5 + i].exp(), x[5 + i].exp() * se(5 + i), xs]);
             }
             row.extend(lagdiag.iter().copied());
+            row.push(1.); // remote gates power-weighted
             Ok(row)
         }
     };
@@ -630,9 +658,9 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
         "amplitude_wc", "amplitude_sigma_wc", "cross_section_wc",
         "lag_covariance_shrinkage_sanya", "adjacent_lag_correlation_sanya",
         "lag_covariance_shrinkage_dz", "adjacent_lag_correlation_dz",
-        "lag_covariance_shrinkage_wc", "adjacent_lag_correlation_wc"];
+        "lag_covariance_shrinkage_wc", "adjacent_lag_correlation_wc", "remote_gates_power_weighted"];
     let cols: Vec<(&str, Vec<f64>)> = names.iter().enumerate().map(|(k, n)| (*n, rows.iter().map(|r| r[k]).collect())).collect();
-    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit (Ne floored at 1e10 m^-3 for the Debye length). Dwells whose lag-1 SNR at the common volume is below {min_snr} at any site have no detectable signal and are not reported. Steering scale {steer}; remote delays {delays:?} us; remote gates over the contiguous echo at or above {frac} of its peak (searched within {search} km half-path of the predicted common volume), Sanya gates over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Amplitudes are the fitted mean lag-product scale over each site's averaged gates (raw receiver units); cross_section is the per-electron scattering cross-section (integral of the unnormalized spectrum) at the solution, so amplitude = C * Ne * cross_section. Likelihood: residuals of each site whitened with its full covariance of the gate-averaged lag products (real and imaginary parts of all lags), its correlation matrix pooled per site, transmit beam and UTC hour from the standardized complete-cycle scatter of all dwells (shrunk toward the identity with the Schaefer-Strimmer intensity, stored with the mean adjacent-lag correlation) and scaled by each dwell's own standard deviations; sites independent. Formal 1-sigma from the Gauss-Newton curvature of that likelihood, not scaled by the reduced chi-square."))?;
+    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit (Ne floored at 1e10 m^-3 for the Debye length). Dwells whose lag-1 SNR at the common volume is below {min_snr} at any site have no detectable signal and are not reported. Steering scale {steer}; remote delays {delays:?} us; remote gates over the whole significant common-volume echo (contiguous gates with smoothed lag 1-3 power above noise + 3 sigma of the profile, at least {frac} of the peak, peak searched within {search} km half-path of the predicted common volume), averaged with weights proportional to the excess echo power; Sanya gates uniformly over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Amplitudes are the fitted lag-product scale of each site's (weighted) gate average (raw receiver units); cross_section is the per-electron scattering cross-section (integral of the unnormalized spectrum) at the solution, so amplitude = C * Ne * cross_section. Likelihood: residuals of each site whitened with its full covariance of the gate-averaged lag products (real and imaginary parts of all lags), its correlation matrix pooled per site, transmit beam and UTC hour from the standardized complete-cycle scatter of all dwells (shrunk toward the identity with the Schaefer-Strimmer intensity, stored with the mean adjacent-lag correlation) and scaled by each dwell's own standard deviations; sites independent. Formal 1-sigma from the Gauss-Newton curvature of that likelihood, not scaled by the reduced chi-square."))?;
     println!("{} dwells fitted", rows.len());
     Ok(())
 }
@@ -650,7 +678,7 @@ fn main() -> Result<()> {
             ensure!(d.len() == 2, "two delays");
             let search = a.get(9).map(|s| s.parse()).transpose()?.unwrap_or(40.);
             let nl = a.get(10).map(|s| s.parse()).transpose()?.unwrap_or(40usize).min(NL);
-            let frac = a.get(11).map(|s| s.parse()).transpose()?.unwrap_or(0.25);
+            let frac = a.get(11).map(|s| s.parse()).transpose()?.unwrap_or(0.);
             fit(&a[2], steer, [d[0], d[1]], &a[5], &a[6], [&a[7], &a[8]], search, nl, frac)
         }
         _ => Err(anyhow!("{usage}")),

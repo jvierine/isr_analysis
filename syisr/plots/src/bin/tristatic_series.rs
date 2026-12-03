@@ -114,11 +114,15 @@ fn main() -> Result<()> {
         let (conv, rc, az, el, ne) = (r("converged")?, r("reduced_chi_square")?, r("tx_azimuth_deg")?, r("tx_elevation_deg")?, r("ne_m3_sanya")?);
         let vals: Vec<Vec<f64>> = Q.iter().map(|q| r(q)).collect::<Result<_>>()?;
         let sigs: Vec<Vec<f64>> = Q.iter().map(|q| r(&sigma_name(q))).collect::<Result<_>>()?;
+        let weighted = names.iter().any(|n| n == "remote_gates_power_weighted");
         let site = |s: &str| -> Result<[Vec<f64>; 3]> {
             let n = r(&format!("{s}_gate_count"))?;
             let amp = r(&format!("amplitude_{s}"))?;
             let ampe = r(&format!("amplitude_sigma_{s}"))?;
-            // Echo energy over the window: mean amplitude times gate count.
+            // Echo measure: the power-weighted gate average's amplitude (fits
+            // with remote_gates_power_weighted), else the uniform mean amplitude
+            // times the gate count.
+            let n: Vec<f64> = if weighted { vec![1.; n.len()] } else { n };
             Ok([amp.iter().zip(&n).map(|(a, n)| a * n).collect(), ampe.iter().zip(&n).map(|(a, n)| a * n).collect(), r(&format!("cross_section_{s}"))?])
         };
         let (dz, wc) = (site("dz")?, site("wc")?);
