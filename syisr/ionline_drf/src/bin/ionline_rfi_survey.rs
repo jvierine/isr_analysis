@@ -378,7 +378,7 @@ fn main() -> Result<()> {
         }
     }
     let mut f = Figure::new(IntendedUse::ArticleWide);
-    f.height_mm = 238.;
+    f.height_mm = 250.;
     let scale = f.scale(Scale::new([-1., 15.], Normalization::Linear, ColorMap::storm())?);
     let first = (ye[0] / 3.).ceil() as i64 * 3;
     let yt: Vec<f64> = (0..).map(|i| (first + 3 * i) as f64).take_while(|h| *h <= ye[nt]).collect();
