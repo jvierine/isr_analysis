@@ -201,7 +201,8 @@ fn main() -> Result<()> {
 
     // Figure 1: difference maps over time (local time, days from first local midnight).
     let t0 = ((pt[0] + LOCAL_S) / 86400.).floor() * 86400. - LOCAL_S;
-    let ndays = ((pt[n - 1] - t0) / 86400.).ceil().max(1.);
+    // Axis to the next whole hour after the last profile.
+    let ndays = ((pt[n - 1] - t0) / 3600.).ceil().max(24.) / 24.;
     let xd = |t: f64| (t - t0) / 86400.;
     let mut xe = vec![xd(pt[0])];
     let mut cols: Vec<Option<usize>> = vec![];
@@ -226,7 +227,10 @@ fn main() -> Result<()> {
     }
     let gl = *gsel.last().unwrap();
     ye.push(lz[gl] + 0.5 * (lz[gl] - lz[gsel[gsel.len() - 2]]));
-    let ticks: Vec<f64> = (0..=(2. * ndays) as i64).map(|i| i as f64 * 0.5).collect();
+    // Noon ticks are labelled up to five days; longer spans show them as minor ticks.
+    let half_day = ndays <= 5.;
+    let ticks: Vec<f64> = (0..=(2. * ndays).floor() as i64).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
+    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays.ceil() as i64).map(|i| i as f64 + 0.5).filter(|d| *d <= ndays).collect() };
     let labels: Vec<String> = ticks
         .iter()
         .map(|dd| {
@@ -268,7 +272,7 @@ fn main() -> Result<()> {
             r"$h\;[\mathrm{km}]$",
         );
         ax.xticks = ticks.clone();
-        ax.xminor_ticks = vec![];
+        ax.xminor_ticks = noon.clone();
         ax.xticklabels = Some(labels.clone());
         let mut p = Panel::new(Rect::new(20., y, 130., hgt), ax);
         p.push(Layer::Pcolormesh(Field::new(xe.clone(), ye.clone(), cells, scale)?));
@@ -355,7 +359,13 @@ fn main() -> Result<()> {
         (r"$\mathrm{H^+}$ fraction", [0., 1.], ColorMap::storm(), vec![0., 0.5, 1.]),
     ];
     // Interior day ticks only, so neighbouring panels' edge labels cannot collide.
-    let dticks: Vec<f64> = (1..ndays as i64).map(|i| i as f64).collect();
+    // Narrow panels: every second day labelled beyond four days, the rest minor.
+    let step = if ndays > 4. { 2 } else { 1 };
+    let dticks: Vec<f64> = (1..ndays.ceil() as i64).filter(|i| i % step == 0).map(|i| i as f64).filter(|d| *d < ndays).collect();
+    let dminor: Vec<f64> = (1..(2. * ndays).ceil() as i64)
+        .map(|i| i as f64 * 0.5)
+        .filter(|v| *v < ndays && if step == 1 { v.fract() != 0. } else { v.fract() == 0. && !dticks.contains(v) })
+        .collect();
     let dlabels: Vec<String> = dticks
         .iter()
         .map(|dd| format!(r"$\text{{{}}}$", DateTime::from_timestamp((t0 + LOCAL_S + dd * 86400.) as i64, 0).unwrap().format("%d %b")))
@@ -399,7 +409,7 @@ fn main() -> Result<()> {
                 if side == 0 || k == 4 { r"$h\;[\mathrm{km}]$" } else { "" },
             );
             ax.xticks = dticks.clone();
-            ax.xminor_ticks = (0..(2. * ndays) as i64).map(|i| i as f64 * 0.5 + 0.5).filter(|v| v.fract() != 0.).collect();
+            ax.xminor_ticks = dminor.clone();
             ax.xticklabels = Some(dlabels.clone());
             ax.yticks = if side == 0 || k == 4 { yt.clone() } else { vec![] };
             let x = if side == 0 { 17. } else { 86. };

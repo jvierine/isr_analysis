@@ -8,6 +8,7 @@
 #                          (zenith map figures are made where those fits are)
 #   fit_YYYYMMDD_s1.0.h5   tri-static fits (tristatic_fit_day.sh), one per day
 #   window_check.{png,svg} optional tristatic_window_check figure
+#   tristatic_acf_no_signal_examples.{png,svg}  optional ACF figure
 #   README.txt             optional package README
 # CV_KM is "centre,low,high" of the tri-static common volume and its echo
 # window, drawn on the zenith map. L2_FILE... are the official L2 files of the
@@ -53,6 +54,7 @@ for e in png svg; do
   [ -f "storm_l2_$tag.$e" ] && cp "storm_l2_$tag.$e" "$P/plots/zenith_fullprofile_l2.$e"
   [ -f "storm_l2_${tag}_cv.$e" ] && cp "storm_l2_${tag}_cv.$e" "$P/plots/zenith_fullprofile_l2_common_volume.$e"
   [ -f "window_check.$e" ] && cp "window_check.$e" "$P/plots/tristatic_common_volume_window.$e"
+  [ -f "tristatic_acf_no_signal_examples.$e" ] && cp "tristatic_acf_no_signal_examples.$e" "$P/plots/"
   true
 done
 if [ -f README.txt ]; then cp README.txt "$P/README.txt"; fi
