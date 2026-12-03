@@ -93,7 +93,7 @@ fn main() -> Result<()> {
     let nb = beams.len();
     let (top_mm, hgt, gapy) = (4., 19., 5.5);
     let sparams: [(&str, &str, [f64; 2], ColorMap, Vec<f64>); 5] = [
-        ("ne", r"$\sigma(\log_{10} N_e)$", [0., 0.1], ColorMap::storm(), vec![0., 0.05, 0.1]),
+        ("ne", r"$\sigma(\log_{10} N_e)$", [0.003, 1.], ColorMap::storm(), vec![0.01, 0.1, 1.]),
         ("te", r"$\sigma(T_e)\;[\mathrm{K}]$", [0., 300.], ColorMap::storm(), vec![0., 100., 200., 300.]),
         ("ti", r"$\sigma(T_i)\;[\mathrm{K}]$", [0., 200.], ColorMap::storm(), vec![0., 100., 200.]),
         ("vi", r"$\sigma(v_i)\;[\mathrm{m\,s^{-1}}]$", [0., 100.], ColorMap::storm(), vec![0., 50., 100.]),
@@ -104,7 +104,9 @@ fn main() -> Result<()> {
     for (k, (tag, label, lim, cmap, cticks)) in params.into_iter().enumerate() {
         let mut fig = Figure::new(IntendedUse::ArticleWide);
         fig.height_mm = top_mm + nb as f64 * (hgt + gapy) + 10.;
-        let scale = fig.scale(Scale::new(lim, Normalization::Linear, cmap)?);
+        // The density uncertainty spans orders of magnitude: logarithmic colours.
+        let norm = if sigma && tag == "ne" { Normalization::Log } else { Normalization::Linear };
+        let scale = fig.scale(Scale::new(lim, norm, cmap)?);
         for (b, beam) in beams.iter().enumerate() {
             let np = beam.start.len();
             let xd = |t: f64| (t - t0 as f64) / 86400.;
