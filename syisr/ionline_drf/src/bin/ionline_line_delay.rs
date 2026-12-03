@@ -193,9 +193,10 @@ fn main() -> Result<()> {
         Rect::new(20., 58., 130., 36.),
         Axes::new([0., dmax], [-2., 10.], r"$\text{delay after pulse start}\;[\mathrm{ms}]$", r"$\text{line over sidebands}\;[\mathrm{dB}]$"),
     );
-    for c in &cases {
+    for (i, c) in cases.iter().enumerate() {
         let pts: Vec<[f64; 2]> = c.delay_us.iter().zip(&c.psd).map(|(d, s)| [d / 1e3, line_db(s)]).collect();
-        pb.plot(pts, format!(r"$\text{{{}}}$", c.label));
+        // Same colours as a); one legend there is enough.
+        pb.push(Layer::Line(Line::series(pts, i)));
     }
     f.panels.push(pb);
     f.labels.push(Label::new(r"$a)$", 6., 4.));
