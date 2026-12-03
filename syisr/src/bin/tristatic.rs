@@ -407,6 +407,14 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 x[2], se(2), x[3], se(3), x[4], se(4), vm[0], vm_se[0], vm[1], vm_se[1], vm[2], vm_se[2],
                 chi2 / dof.max(1) as f64, f64::from(u8::from(conv)), snr[0], snr[1], snr[2], ti0, te0, span.0, span.1, sg.len() as f64];
             row.extend(extra);
+            // Fitted amplitude (mean lag-product scale over the averaged gates)
+            // and per-electron cross-section of each site's normalized
+            // spectrum: A = C * Ne * cross-section, C a receiver/geometry constant.
+            for (i, st) in s3.iter().enumerate() {
+                let v = x[2] * st.k_enu[0] + x[3] * st.k_enu[1] + x[4] * st.k_enu[2];
+                let xs = st.theory.spectrum_with_mass(x[0].exp(), x[1].exp(), v, hfrac, 0., ne).1;
+                row.extend([x[5 + i].exp(), x[5 + i].exp() * se(5 + i), xs]);
+            }
             Ok(row)
         })();
         match res {
@@ -425,9 +433,12 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
         "dz_cv_tx_range_km", "dz_cv_altitude_km", "dz_beam_miss_km", "dz_k_rad_m", "dz_aspect_deg", "dz_bistatic_angle_deg", "dz_k_east", "dz_k_north", "dz_k_up",
         "dz_beam_crossing_tx_range_km", "dz_window_tx_range_min_km", "dz_window_tx_range_max_km", "dz_gate_count", "dz_peak_lag_power_over_noise",
         "wc_cv_tx_range_km", "wc_cv_altitude_km", "wc_beam_miss_km", "wc_k_rad_m", "wc_aspect_deg", "wc_bistatic_angle_deg", "wc_k_east", "wc_k_north", "wc_k_up",
-        "wc_beam_crossing_tx_range_km", "wc_window_tx_range_min_km", "wc_window_tx_range_max_km", "wc_gate_count", "wc_peak_lag_power_over_noise"];
+        "wc_beam_crossing_tx_range_km", "wc_window_tx_range_min_km", "wc_window_tx_range_max_km", "wc_gate_count", "wc_peak_lag_power_over_noise",
+        "amplitude_sanya", "amplitude_sigma_sanya", "cross_section_sanya",
+        "amplitude_dz", "amplitude_sigma_dz", "cross_section_dz",
+        "amplitude_wc", "amplitude_sigma_wc", "cross_section_wc"];
     let cols: Vec<(&str, Vec<f64>)> = names.iter().enumerate().map(|(k, n)| (*n, rows.iter().map(|r| r[k]).collect())).collect();
-    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit. Steering scale {steer}; remote delays {delays:?} us; remote gates over the contiguous echo at or above {frac} of its peak (searched within {search} km half-path of the predicted common volume), Sanya gates over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Formal 1-sigma from the Gauss-Newton curvature with cycle-scatter standard errors, not scaled by the reduced chi-square."))?;
+    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit. Steering scale {steer}; remote delays {delays:?} us; remote gates over the contiguous echo at or above {frac} of its peak (searched within {search} km half-path of the predicted common volume), Sanya gates over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Amplitudes are the fitted mean lag-product scale over each site's averaged gates (raw receiver units); cross_section is the per-electron scattering cross-section (integral of the unnormalized spectrum) at the solution, so amplitude = C * Ne * cross_section. Formal 1-sigma from the Gauss-Newton curvature with cycle-scatter standard errors, not scaled by the reduced chi-square."))?;
     println!("{} dwells fitted", rows.len());
     Ok(())
 }
