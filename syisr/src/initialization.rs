@@ -248,7 +248,7 @@ mod tests {
                 }
             })
             .collect();
-        let p = Profile {
+        let p = Profile { response_model: None,
             schema: "test".into(),
             job: Job {
                 id: "test".into(),

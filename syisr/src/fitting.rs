@@ -45,6 +45,9 @@ pub struct Profile {
     pub bootstrap: String,
     pub source_dwells: Vec<usize>,
     pub altitude_edges_km: Vec<f64>,
+    /// Receiver response model of the lag kernel; absent in earlier fits (noise-ACF taps).
+    #[serde(default)]
+    pub response_model: Option<String>,
 }
 fn gram(codes: &[Vec<f64>]) -> Vec<f64> {
     let mut g = vec![0.; 1024 * 1024];
@@ -141,6 +144,104 @@ pub fn kernel(codes: &[Vec<f64>], noise: &[C], sample_period_s: f64) -> Vec<Vec<
                 .collect()
         })
         .collect()
+}
+/// Receiver FIR applied before decimation to the decoder sample grid.
+#[derive(Clone, Debug)]
+pub struct ReceiverFir {
+    /// Linear-phase taps at the input rate, centred on the output sample.
+    pub taps: Vec<f64>,
+    pub input_rate_hz: f64,
+}
+impl ReceiverFir {
+    /// `fir_taps` and `input_sample_rate_hz` from an ion-line Digital RF `processing.h5`.
+    pub fn read(path: &Path) -> Result<Self> {
+        let f = hdf5::File::open(path)?;
+        let taps: Vec<f64> = f.dataset("fir_taps")?.read_raw()?;
+        let input_rate_hz: f64 = f.attr("input_sample_rate_hz")?.read_scalar()?;
+        ensure!(taps.len() % 2 == 1, "odd, centred FIR required");
+        Ok(Self { taps, input_rate_hz })
+    }
+}
+/// Coded-response coefficients for decoder samples that are point samples of the
+/// echo through a known receiver FIR, with continuous scatterer delay and ideal
+/// rectangular transmitted bauds. Unlike [`kernel`], the receive filter acts on
+/// the continuous code waveform, so the correlation loss of half-baud (odd) lags
+/// whose two samples straddle filtered baud transitions is modelled exactly.
+/// The taps are scaled to unit DC gain, so a rectangular baud keeps its amplitude.
+/// Delay quadrature uses one tenth of a decoder sample; the filtered echo is
+/// band-limited far below that rate.
+pub fn kernel_fir(codes: &[Vec<f64>], fir: &ReceiverFir, sample_period_s: f64) -> Vec<Vec<C>> {
+    let d = (sample_period_s * fir.input_rate_hz).round() as i64; // input ticks per sample
+    assert!(d % 10 == 0 && d > 0, "sample period must be a multiple of 10 input ticks");
+    let step = d / 10;
+    let bt = 2 * d; // input ticks per baud
+    let half = (fir.taps.len() / 2) as i64;
+    let gain: f64 = fir.taps.iter().sum();
+    let h: Vec<f64> = fir.taps.iter().map(|v| v / gain).collect();
+    let nb = 32usize;
+    // Transmit-time grid u (input ticks, pulse start 0) covering the filtered pulse.
+    let u0 = -half - bt;
+    let u0 = u0 - u0.rem_euclid(step);
+    let nu = ((nb as i64 * bt + half + bt - u0) / step) as usize + 1;
+    // Decoding sums S_c(l) = sum_b c_b c_{b+l}.
+    let s: Vec<Vec<f64>> = codes
+        .iter()
+        .map(|c| (0..nb).map(|l| (0..nb - l).map(|b| c[b] * c[b + l]).sum()).collect())
+        .collect();
+    let nfreq = 201;
+    let freqs: Vec<f64> = (0..nfreq).map(|j| -50000. + j as f64 * 500.).collect();
+    use rayon::prelude::*;
+    let per_f: Vec<Vec<C>> = freqs
+        .par_iter()
+        .map(|&f| {
+            let phi = -std::f64::consts::TAU * f / fir.input_rate_hz;
+            // Prefix sums of h_n exp(-i 2 pi f n / rate), n = -half..=half.
+            let mut pre = vec![C::default(); h.len() + 1];
+            for (k, hv) in h.iter().enumerate() {
+                let n = k as i64 - half;
+                pre[k + 1] = pre[k] + C::from_polar(*hv, phi * n as f64);
+            }
+            let p = |n: i64| pre[(n + half + 1).clamp(0, h.len() as i64) as usize];
+            // Filtered baud: H(v) = sum over taps n with 0 <= v - n < bt.
+            let hb = |v: i64| p(v) - p(v - bt);
+            let mut out = vec![C::default(); NL];
+            let mut fu = vec![C::default(); nu];
+            for (c, code) in codes.iter().enumerate() {
+                for (i, x) in fu.iter_mut().enumerate() {
+                    let u = u0 + i as i64 * step;
+                    *x = code
+                        .iter()
+                        .enumerate()
+                        .map(|(b, cb)| *cb * hb(u - b as i64 * bt))
+                        .sum();
+                }
+                for lag in 1..=NL {
+                    let shift = (lag as i64 * d / step) as usize;
+                    let q: C = (0..nu - shift).map(|i| fu[i] * fu[i + shift].conj()).sum::<C>()
+                        * (step as f64 / d as f64);
+                    let branches: Vec<usize> =
+                        [lag / 2, (lag + 1) / 2].into_iter().filter(|l| *l > 0).collect();
+                    for l in &branches {
+                        out[lag - 1] += q * s[c][*l]
+                            * (if lag % 2 == 1 { 2. } else { 1. })
+                            / (2. * branches.len() as f64 * (nb - l) as f64);
+                    }
+                }
+            }
+            let nc = codes.len() as f64;
+            out.iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    *v / nc
+                        * C::from_polar(
+                            1.,
+                            -std::f64::consts::TAU * f * (i + 1) as f64 * sample_period_s,
+                        )
+                })
+                .collect()
+        })
+        .collect();
+    (0..NL).map(|l| (0..nfreq).map(|j| per_f[j][l]).collect()).collect()
 }
 fn make(theory: Arc<Theory>, ne: f64, kernel: &[Vec<C>], data: &[f64]) -> Problem {
     let nf = 201;
@@ -303,7 +404,16 @@ pub fn fit(
     for v in &mut noise {
         *v /= pulses as f64;
     }
-    let response = kernel(codes, &noise, period);
+    // SYISR_RX_FIR: processing.h5 of the Digital RF channel; the response then
+    // uses the actual receiver FIR instead of noise-ACF taps.
+    let fir = match std::env::var_os("SYISR_RX_FIR") {
+        Some(p) => Some(ReceiverFir::read(Path::new(&p))?),
+        None => None,
+    };
+    let response = match &fir {
+        Some(f) => kernel_fir(codes, f, period),
+        None => kernel(codes, &noise, period),
+    };
     // Lags formed by the decoder (weak 32-code cycles omit half-baud lags).
     // SYISR_FIT_WHOLE_BAUD_ONLY additionally drops the half-baud (odd) lags,
     // a diagnostic for half-baud response-model errors.
@@ -728,8 +838,72 @@ pub fn fit(
             g.flags.push("no_empirical_density_calibration".into());
         }
     }
-    let result=Profile{schema:"syisr-ac-native-adaptive-profile-v2".into(),job:job.clone(),exposure_s:exposure,cycles:nc,screen_fraction:masked as f64/total as f64,calibration_gain:gain,calibration_fractional_error:fraction,gates,bootstrap:"Complete64-code cycles in4-cycle blocks,never across dwells;all nuisance parameters refit;50percent covariance shrinkage;empirical gain scatter with15percent systematic floor; common final gain;conditional on H/O model and receiver response;not absolute confidence calibration".into(),source_dwells:job.dwells.clone(),altitude_edges_km:dwells[0].altitude_edges_km.clone()};
+    let result=Profile{schema:"syisr-ac-native-adaptive-profile-v2".into(),job:job.clone(),exposure_s:exposure,cycles:nc,screen_fraction:masked as f64/total as f64,calibration_gain:gain,calibration_fractional_error:fraction,gates,bootstrap:"Complete64-code cycles in4-cycle blocks,never across dwells;all nuisance parameters refit;50percent covariance shrinkage;empirical gain scatter with15percent systematic floor; common final gain;conditional on H/O model and receiver response;not absolute confidence calibration".into(),source_dwells:job.dwells.clone(),altitude_edges_km:dwells[0].altitude_edges_km.clone(),response_model:Some(match &fir{Some(f)=>format!("receiver FIR ({} taps at {} Hz) on rectangular bauds, continuous delay; all lags",f.taps.len(),f.input_rate_hz),None=>"noise-ACF taps on sample-cell bauds".into()})};
     save(&root.join("fits").join(format!("{}.h5", job.id)), &result)?;
     let _ = c;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn codes() -> Vec<Vec<f64>> {
+        let mut x = 0x2545F4914F6CDD1Du64;
+        (0..4)
+            .map(|_| {
+                (0..32)
+                    .map(|_| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        if x & 1 == 1 { 1. } else { -1. }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+    pub fn codes64() -> Vec<Vec<f64>> {
+        crate::decode::phase(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/m32-reference.bc"))).unwrap()
+    }
+    #[test]
+    fn pass_through_fir_reproduces_sample_cell_kernel() {
+        let c = codes();
+        let mut noise = vec![C::default(); NL + 1];
+        noise[0] = C::new(1., 0.);
+        let old = kernel(&c, &noise, 5e-6);
+        let new = kernel_fir(&c, &ReceiverFir { taps: vec![1.], input_rate_hz: 16e6 }, 5e-6);
+        for l in 0..NL {
+            for j in 0..201 {
+                assert!((old[l][j] - new[l][j]).norm() < 1e-9 * (1. + old[l][j].norm()), "lag {} f {}: {} {}", l + 1, j, old[l][j], new[l][j]);
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod compare {
+    use super::*;
+    /// SYISR_RX_FIR=processing.h5 cargo test --release --lib compare -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn fir_versus_noise_acf_kernel() {
+        let fir = ReceiverFir::read(Path::new(&std::env::var("SYISR_RX_FIR").unwrap())).unwrap();
+        let codes = super::tests::codes64();
+        let h = &fir.taps;
+        let e: f64 = h.iter().map(|x| x * x).sum();
+        let noise: Vec<C> = (0..=NL)
+            .map(|l| C::new((0..h.len().saturating_sub(80 * l)).map(|n| h[n] * h[n + 80 * l]).sum::<f64>() / e, 0.))
+            .collect();
+        let old = kernel(&codes, &noise, 5e-6);
+        let new = kernel_fir(&codes, &fir, 5e-6);
+        // Response to a 1 kHz-wide (Gaussian) spectrum and to a flat one, per lag.
+        for (name, w) in [("narrow 3 kHz", 3000.), ("ion line 8 kHz", 8000.)] {
+            println!("{name}");
+            let s: Vec<f64> = (0..201).map(|j| { let f = -50000. + j as f64 * 500.; (-(f / w).powi(2) / 2.).exp() }).collect();
+            let r = |k: &Vec<Vec<C>>, l: usize| -> C { (0..201).map(|j| k[l][j] * s[j]).sum() };
+            for l in 0..12 {
+                let (a, b) = (r(&old, l), r(&new, l));
+                println!("lag {:2} old {:9.4} new {:9.4} new/old {:.4}", l + 1, a.re, b.re, b.re / a.re);
+            }
+        }
+    }
 }

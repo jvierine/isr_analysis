@@ -80,3 +80,10 @@ decode, job assembly and the gated fits. Runs never span a beam change, and
 experiments. Set `SYISR_RADAR_FREQUENCY_HZ` when the transmitter is not at
 430.2 MHz, `SYISR_MAX_ALTITUDE_KM` for the gate top, and link IRI tables into
 `OUT_ROOT/references` for NO+/O2+ below 500 km (H+ fraction fitted above).
+
+The lag kernel takes the receiver FIR from `processing.h5` (`SYISR_RX_FIR`, set
+by `pp.slurm`): each decoder sample is a point sample of the echo from ideal
+rectangular bauds through that filter, integrated over continuous scatterer
+delay. The filter smooths baud transitions, so the two samples of a half-baud
+(odd) lag stay more correlated than the sample-cell model with noise-derived taps
+predicts (11-12 % for the 2026-12-02 filter); all 62 lags are fitted.
