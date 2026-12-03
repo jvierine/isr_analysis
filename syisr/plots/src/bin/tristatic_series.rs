@@ -1,8 +1,8 @@
 //! tristatic_series OUT_PREFIX SPAN_START SPAN_DAYS BIN_S SANYA_EXPORT.h5|none FIT.h5...
 //!
 //! Time series of the Sanya-Danzhou-Wenchang joint fits (`tristatic fit`
-//! products) beside Sanya-only estimates. Converged dwells with reduced
-//! chi-square below 3 are combined over all beams in BIN_S bins:
+//! products) beside Sanya-only estimates. All fitted dwells are combined
+//! over all beams in BIN_S bins (axis ranges expand to show every bin):
 //! inverse-variance weighted means, with the error of the mean inflated by
 //! sqrt(chi2/dof) of the bin scatter when it exceeds one. The common volumes
 //! of the different beams lie within about 150 km of each other near 350 km,
@@ -103,9 +103,9 @@ fn main() -> Result<()> {
         };
         let (dz, wc) = (site("dz")?, site("wc")?);
         for i in 0..t.len() {
-            if conv[i] <= 0. || !(rc[i] < 3.) {
-                continue;
-            }
+            // Every fitted dwell is kept; the inverse-variance weights carry
+            // the quality. Convergence and chi-square are stored, not used to cut.
+            let _ = (&conv, &rc);
             dw.push(Dw {
                 t: t[i],
                 beam: ((az[i] * 10.).round() as i64, (el[i] * 10.).round() as i64),
@@ -245,7 +245,7 @@ fn main() -> Result<()> {
     }
     w("sanya_ti_k", sy_t.iter().map(|x| x[0].get().0).collect())?;
     w("sanya_te_k", sy_t.iter().map(|x| x[1].get().0).collect())?;
-    let desc = format!("Tri-static (Sanya, Danzhou, Wenchang) joint fits and Sanya-only estimates in {bin} s bins over all beams near the 350 km common volume. Tri-static: inverse-variance means of converged dwells with reduced chi-square below 3, error of the mean inflated by sqrt(chi2/dof) when above one. Bistatic Ne: remote echo energy over the window divided by the per-electron cross-section, calibrated per site and transmit beam to the median Sanya full-profile Ne at the common volume over the interval. Sanya-only velocity: uniform 3-D velocity fitted to all beams' line-of-sight velocities at {}-{} km, chi-square inflated; Sanya-only Ti/Te: inverse-variance means over the same gates. Magnetic axes: perpendicular east (horizontal), perpendicular north (up and northward), parallel to B. Bins with fewer than 3 samples are NaN.", ZWIN[0], ZWIN[1]);
+    let desc = format!("Tri-static (Sanya, Danzhou, Wenchang) joint fits and Sanya-only estimates in {bin} s bins over all beams near the 350 km common volume. Tri-static: inverse-variance means of all fitted dwells, error of the mean inflated by sqrt(chi2/dof) when above one. Bistatic Ne: remote echo energy over the window divided by the per-electron cross-section, calibrated per site and transmit beam to the median Sanya full-profile Ne at the common volume over the interval. Sanya-only velocity: uniform 3-D velocity fitted to all beams' line-of-sight velocities at {}-{} km, chi-square inflated; Sanya-only Ti/Te: inverse-variance means over the same gates. Magnetic axes: perpendicular east (horizontal), perpendicular north (up and northward), parallel to B. Bins with fewer than 3 samples are NaN.", ZWIN[0], ZWIN[1]);
     f.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create("description")?.write_scalar(&desc.parse::<hdf5::types::VarLenUnicode>()?)?;
 
     // Figure.
@@ -300,7 +300,37 @@ fn main() -> Result<()> {
     let mut fig = Figure::new(IntendedUse::ArticleWide);
     let (top, h, gap) = (12., 26., 7.);
     fig.height_mm = top + nr as f64 * (h + gap) + 6.;
-    for (row, (label, lim, yt, series)) in rows.into_iter().enumerate() {
+    for (row, (label0, lim0, yt0, mut series)) in rows.into_iter().enumerate() {
+        // Velocity panels reaching beyond +-1000 m/s are drawn in km/s.
+        let big = label0.contains(r"m\,s") && series.iter().flat_map(|x| x.4.iter()).any(|v| v.abs() >= 1000.);
+        let owned;
+        let (label, lim0, yt0): (&str, [f64; 2], Vec<f64>) = if big {
+            for x in series.iter_mut() {
+                x.4.iter_mut().for_each(|v| *v /= 1000.);
+                x.5.iter_mut().for_each(|v| *v /= 1000.);
+            }
+            owned = label0.replace(r"\mathrm{m\,s^{-1}}", r"\mathrm{km\,s^{-1}}");
+            (owned.as_str(), [lim0[0] / 1000., lim0[1] / 1000.], vec![0.])
+        } else { (label0, lim0, yt0) };
+        // Axis range grows to include every plotted value; nothing is dropped.
+        let (mut lo, mut hi) = (lim0[0], lim0[1]);
+        for (_, _, _, _, m, _) in &series {
+            for v in m.iter().filter(|v| v.is_finite()) {
+                lo = lo.min(*v);
+                hi = hi.max(*v);
+            }
+        }
+        let pad = 0.04 * (hi - lo);
+        let lim = if lo < lim0[0] || hi > lim0[1] { [lo - pad, hi + pad] } else { lim0 };
+        let yt: Vec<f64> = if lim == lim0 { yt0 } else {
+            let raw = (lim[1] - lim[0]) / 4.;
+            let mag = 10f64.powf(raw.log10().floor());
+            let step = [1., 2., 5., 10.].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap();
+            let mut v = vec![];
+            let mut x = (lim[0] / step).ceil() * step;
+            while x <= lim[1] { v.push(if x.abs() < 1e-9 * step { 0. } else { x }); x += step; }
+            v
+        };
         let last = row + 1 == nr;
         let mut ax = Axes::new([0., ndays as f64], lim, if last { r"$\text{China local time (UTC+8)}$" } else { "" }, label);
         ax.xticks = ticks.clone();
@@ -308,7 +338,7 @@ fn main() -> Result<()> {
         ax.xticklabels = Some(labels.clone());
         ax.show_x_axis = last;
         ax.yticks = yt;
-        let mut p = Panel::new(Rect::new(24., top + row as f64 * (h + gap), 140., h), ax);
+        let mut p = Panel::new(Rect::new(32., top + row as f64 * (h + gap), 136., h), ax);
         if lim[0] < 0. {
             p.push(Layer::Line(Line::new(vec![[0., 0.], [ndays as f64, 0.]], "#999999")));
         }
