@@ -69,7 +69,7 @@ fn gate_sigmas(v: &serde_json::Value, alts: &[f64]) -> Option<Vec<[f64; 4]>> {
 
 /// Shared H+ covariance nodes (window centre UTC, 2x2 covariance) from
 /// `syisr_shared` covariance-mode roots (shared-windows/*.h5).
-fn shared_covariances(roots: &str) -> Result<Vec<(f64, [[f64; 2]; 2])>> {
+fn shared_covariances(roots: &str) -> Result<Vec<(f64, [[f64; 2]; 2], bool)>> {
     let mut out = vec![];
     for root in roots.split(':').filter(|r| !r.is_empty()) {
         let dir = Path::new(root).join("shared-windows");
@@ -80,7 +80,8 @@ fn shared_covariances(roots: &str) -> Result<Vec<(f64, [[f64; 2]; 2])>> {
             }
             let v: serde_json::Value = campaign::load(&p)?;
             if let (Some(t), Ok(c)) = (v["start"].as_f64(), serde_json::from_value::<[[f64; 2]; 2]>(v["shared_h_covariance"].clone())) {
-                out.push((t + 900., c));
+                let active = v["shared_h_active_bounds"].as_array().is_some_and(|a| !a.is_empty());
+                out.push((t + 900., c, active));
             }
         }
     }
@@ -90,9 +91,10 @@ fn shared_covariances(roots: &str) -> Result<Vec<(f64, [[f64; 2]; 2])>> {
 /// Per-gate H+ fraction sigma: stored by the covariance run, or propagated from
 /// the shared covariance interpolated linearly in time to the profile centre
 /// through the fit's own H+ shape.
-fn h_sigmas(v: &serde_json::Value, alts: &[f64], cov: &[(f64, [[f64; 2]; 2])]) -> Option<Vec<f64>> {
+fn h_sigmas(v: &serde_json::Value, alts: &[f64], cov: &[(f64, [[f64; 2]; 2], bool)]) -> Option<(Vec<f64>, bool)> {
     if let Some(s) = v["gate_h_fraction_sigma"].as_array() {
-        return Some(s.iter().map(|x| x.as_f64().unwrap_or(f64::NAN)).collect());
+        let active = v["shared_h_active_bounds"].as_array().is_some_and(|a| !a.is_empty());
+        return Some((s.iter().map(|x| x.as_f64().unwrap_or(f64::NAN)).collect(), active));
     }
     let tr: Transition = serde_json::from_value(v["h_transition"].clone()).ok()?;
     let t = 0.5 * (v["job"]["start"].as_f64()? + v["job"]["end"].as_f64()?);
@@ -110,11 +112,11 @@ fn h_sigmas(v: &serde_json::Value, alts: &[f64], cov: &[(f64, [[f64; 2]; 2])]) -
         (a, b, (t - a.0) / (b.0 - a.0))
     };
     let c = |r: usize, k: usize| a.1[r][k] * (1. - w) + b.1[r][k] * w;
-    Some(alts.iter().map(|&z| {
+    Some((alts.iter().map(|&z| {
         let (_, d) = tr.shape.evaluate(z, tr.normalized_parameters);
         let var: f64 = (0..2).map(|r| (0..2).map(|k| d[r] * c(r, k) * d[k]).sum::<f64>()).sum();
         var.max(0.).sqrt()
-    }).collect())
+    }).collect(), a.2 || b.2))
 }
 fn ensure_some(c: bool) -> Option<()> {
     c.then_some(())
@@ -123,7 +125,7 @@ fn ensure_some(c: bool) -> Option<()> {
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
     ensure!(a.len() >= 4, "export_joint_beams OUT.h5 H_SPLINE.h5|none JOINT_ROOT...");
-    let mut beams: BTreeMap<(i64, i64), Vec<(Profile, bool, Option<Vec<[f64; 4]>>, f64, Option<Vec<f64>>)>> = BTreeMap::new();
+    let mut beams: BTreeMap<(i64, i64), Vec<(Profile, bool, Option<Vec<[f64; 4]>>, f64, Option<(Vec<f64>, bool)>)>> = BTreeMap::new();
     let hcov = match std::env::var("SYISR_SHARED_COV_ROOTS") {
         Ok(r) => shared_covariances(&r)?,
         Err(_) => vec![],
@@ -247,7 +249,7 @@ fn main() -> Result<()> {
         }))?;
         let mut hs = vec![f64::NAN; ng * np];
         for (c, (p, .., h)) in list.iter().enumerate() {
-            let Some(h) = h else { continue };
+            let Some((h, _)) = h else { continue };
             for (gi, gate) in p.gates.iter().enumerate() {
                 if let Some(v) = h.get(gi) {
                     hs[gi * np + c] = if gate.altitude_km <= 500. { 0. } else { *v };
@@ -255,6 +257,10 @@ fn main() -> Result<()> {
             }
         }
         w2("h_fraction_sigma", &hs)?;
+        // 1 where the shared H+ height or width sat on its bound in the window(s)
+        // used: h_fraction_sigma then covers only the free coordinate (zero if
+        // both are bound); the bound coordinate's uncertainty is one-sided.
+        w("h_fraction_bound_active", &list.iter().map(|x| x.4.as_ref().map_or(f64::NAN, |h| f64::from(u8::from(h.1)))).collect::<Vec<_>>())?;
         w2("ne_sigma_m3", &sigma(0))?;
         w2("ti_sigma_k", &sigma(1))?;
         w2("te_sigma_k", &sigma(2))?;
@@ -271,7 +277,7 @@ fn main() -> Result<()> {
         text(&g, "description", &format!("Shared H+ sigmoid transition coordinates (h_transition normalized parameters) per 30 min window from all beams; natural cubic spline in time between nodes. {}", s.source))?;
     }
     text(&f, "description", "SYISR alternating-code full-profile inversion (syisr_joint), 2025 storm interval. Arrays [gate, profile] per beam group. Receiver delay 171 us corrected (satellite echoes). IRI NO+/O2+ below 500 km; H+ from a skew sigmoid in the IRI diffusive-height coordinate shared by all beams (30 min nodes, cubic spline in time), He+ zero; Ne, Te, Ti and velocity per beam visit. Velocity positive toward the radar. Nominal fits, no bootstrap intervals.")?;
-    text(&f, "uncertainty", "One-sigma formal errors (_sigma_ datasets) from the Gauss-Newton covariance of each fit, propagated through the cubic B-spline at the gate altitude, not scaled by the reduced chi-square (stored per profile). For shared 30 min fits evaluated in covariance mode, Ne/Ti/Te/velocity errors are marginal over the shared H+ height and width and h_fraction_sigma is the marginal H+ error. For per-visit fits the H+ profile is fixed from the shared time spline: their Ne/Ti/Te/velocity errors are conditional on it, and h_fraction_sigma is the shared H+ covariance interpolated linearly in time between 30 min window centres. h_fraction_sigma is zero at and below 500 km by model construction.")?;
+    text(&f, "uncertainty", "One-sigma formal errors (_sigma_ datasets) from the Gauss-Newton covariance of each fit, propagated through the cubic B-spline at the gate altitude, not scaled by the reduced chi-square (stored per profile). For shared 30 min fits evaluated in covariance mode, Ne/Ti/Te/velocity errors are marginal over the shared H+ height and width and h_fraction_sigma is the marginal H+ error. For per-visit fits the H+ profile is fixed from the shared time spline: their Ne/Ti/Te/velocity errors are conditional on it, and h_fraction_sigma is the shared H+ covariance interpolated linearly in time between 30 min window centres. h_fraction_sigma is zero at and below 500 km by model construction. Where h_fraction_bound_active is 1, an H+ coordinate sat on its bound and h_fraction_sigma covers only the free coordinate.")?;
     text(&f, "density_calibration", if table.is_some() {
         "One constant density gain per beam: median of the L2-matched gains of the beam's 30 min gated fits over the interval."
     } else {
