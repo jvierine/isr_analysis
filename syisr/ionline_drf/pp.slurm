@@ -7,6 +7,8 @@
 # Settings passed through the environment: SYISR_MAX_ALTITUDE_KM (gate top),
 # SYISR_RADAR_FREQUENCY_HZ (Bragg wavenumber); OUT_ROOT/references (IRI tables)
 # switches on IRI NO+/O2+ below 500 km, with the H+ fraction fitted above.
+# SYISR_RX_FIR (default DRF_ROOT/processing.h5): the lag kernel uses this receiver
+# FIR on rectangular bauds, which models the half-baud (odd) lags exactly.
 # PHASE_TABLE: m32-reference.bc (64-code strong cycle, default) or m32-rows00-31.bc
 # (2026-11-21: first 32 codes only, a weak code; half-baud lags are not formed).
 #SBATCH --job-name=ionline-pp
@@ -31,6 +33,7 @@ cp "$CARGO_TARGET_DIR/release/syisr_ac" "$out/bin/"
 cp "$table" "$out/"
 tab="$out/$(basename "$table")"
 git rev-parse HEAD >"$out/source-commit.txt"
+[ -n "${SYISR_RX_FIR:-}" ] || { [ -f "$drf/processing.h5" ] && export SYISR_RX_FIR=$drf/processing.h5; }
 env | grep "^SYISR_" >"$out/settings.txt" || true
 srun --mpi=none --ntasks=${DECODE_TASKS:-128} --cpu-bind=cores "$out/bin/syisr_ac" decode-drf-campaign \
   "$drf" "$t0" "$t1" "$out" "$window" "$tab" >"$out/logs/decode.log" 2>&1
