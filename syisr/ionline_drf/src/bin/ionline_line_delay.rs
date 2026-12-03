@@ -140,14 +140,22 @@ fn line_db(s: &[f64]) -> f64 {
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    ensure!(a.len() >= 3, "OUT_PREFIX LABEL:RAW_DIR:PREFIX:LINE_MHZ:TX_MHZ [...]");
+    ensure!(
+        a.len() >= 3,
+        "OUT_PREFIX LABEL:RAW_DIR:PREFIX:LINE_MHZ:TX_MHZ [...]  |  OUT_PREFIX --from PRODUCT.h5"
+    );
+    if a[2] == "--from" {
+        let cases = read_cases(Path::new(&a[3]))?;
+        return figure(&cases, &a[1]);
+    }
     let cases: Vec<Case> = a[2..].iter().map(|s| run_case(s)).collect::<Result<_>>()?;
     let out = hdf5::File::create(format!("{}.h5", a[1]))?;
     out.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create("description")?.write_scalar(
         &"Average 8000-point Hann periodograms (16 MHz, 2 kHz bins) within +-40 kHz of a chosen RF frequency, per consecutive 0.5 ms window of the inter-pulse period; units adu^2/Hz. line_db: strongest bin within +-4 kHz over the mean of bins 6-12 kHz either side.".parse::<hdf5::types::VarLenUnicode>()?,
     )?;
-    for c in &cases {
+    for (i, c) in cases.iter().enumerate() {
         let g = out.create_group(&c.label)?;
+        g.new_attr::<u64>().shape(()).create("index")?.write_scalar(&(i as u64))?;
         g.new_dataset_builder().with_data(&c.delay_us).create("delay_us")?;
         g.new_dataset_builder().with_data(&c.offset_hz).create("offset_hz")?;
         let flat: Vec<f64> = c.psd.concat();
@@ -167,11 +175,37 @@ fn main() -> Result<()> {
         );
     }
 
-    // Figure.
+    figure(&cases, &a[1])
+}
+
+fn read_cases(path: &Path) -> Result<Vec<Case>> {
+    let h = hdf5::File::open(path)?;
+    let mut v: Vec<(u64, Case)> = Vec::new();
+    for g in h.groups()? {
+        let nb = 2 * HALF_BINS + 1;
+        let flat: Vec<f64> = g.dataset("psd_adu2_per_hz")?.read_raw()?;
+        v.push((
+            g.attr("index").and_then(|a| a.read_scalar()).unwrap_or(0),
+            Case {
+                label: g.name().trim_start_matches('/').to_string(),
+                line_hz: g.attr("line_hz")?.read_scalar()?,
+                tx_hz: g.attr("tx_hz")?.read_scalar()?,
+                delay_us: g.dataset("delay_us")?.read_raw()?,
+                offset_hz: g.dataset("offset_hz")?.read_raw()?,
+                psd: flat.chunks(nb).map(|c| c.to_vec()).collect(),
+                pulses: g.attr("pulses")?.read_scalar::<u64>()? as usize,
+            },
+        ));
+    }
+    v.sort_by_key(|x| x.0);
+    Ok(v.into_iter().map(|x| x.1).collect())
+}
+
+fn figure(cases: &[Case], prefix: &str) -> Result<()> {
     let nc = cases.len();
     let mut f = Figure::new(IntendedUse::ArticleWide);
     let img_h = 34.;
-    f.height_mm = 104. + nc as f64 * (img_h + 14.) + 4.;
+    f.height_mm = 122. + nc as f64 * (img_h + 18.);
     let xr = [-40., 40.];
     let olabel = r"$f-f_\mathrm{line}\;[\mathrm{kHz}]$";
     // a) late-delay spectra, dB over each case's sidebands.
@@ -179,7 +213,7 @@ fn main() -> Result<()> {
         Rect::new(20., 8., 130., 36.),
         Axes::new(xr, [-2., 10.], olabel, r"$\text{PSD, delay}\geq 7\,\text{ms}\;[\mathrm{dB}]$"),
     );
-    for c in &cases {
+    for c in cases {
         let late: Vec<&Vec<f64>> = c.psd.iter().zip(&c.delay_us).filter(|(_, d)| **d >= LATE_US).map(|(s, _)| s).collect();
         let m: Vec<f64> = (0..=2 * HALF_BINS).map(|b| late.iter().map(|s| s[b]).sum::<f64>() / late.len() as f64).collect();
         let side: f64 = (3..=6).flat_map(|d| [m[HALF_BINS - d], m[HALF_BINS + d]]).sum::<f64>() / 8.;
@@ -205,7 +239,7 @@ fn main() -> Result<()> {
     let scale = f.scale(Scale::new([-1., 9.], Normalization::Linear, ColorMap::storm())?);
     let letters = ["c", "d", "e", "f", "g", "h"];
     for (i, c) in cases.iter().enumerate() {
-        let y0 = 108. + i as f64 * (img_h + 14.);
+        let y0 = 124. + i as f64 * (img_h + 18.);
         let nw = c.psd.len();
         let late: Vec<&Vec<f64>> = c.psd.iter().zip(&c.delay_us).filter(|(_, d)| **d >= LATE_US).map(|(s, _)| s).collect();
         let noise = {
@@ -228,13 +262,13 @@ fn main() -> Result<()> {
         f.labels.push(Label::new(format!(r"$\text{{{}}}$", c.label), 85., y0 - 4.));
     }
     let mut bar = Colorbar::new(
-        Rect::new(154., 108., 2.5, img_h),
+        Rect::new(154., 124., 2.5, img_h),
         scale,
         r"$\text{PSD over late noise}\;[\mathrm{dB}]$",
         vec![0., 3., 6., 9.],
     );
     bar.horizontal = false;
     f.colorbars.push(bar);
-    f.save(format!("{}.png", a[1]))?;
+    f.save(format!("{prefix}.png"))?;
     Ok(())
 }
