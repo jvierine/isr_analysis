@@ -16,7 +16,9 @@
 //!
 //! fit: per Sanya dwell with both remote dwells at the same time, the decoded
 //! lag products of the three sites over the full common-volume echo, averaged
-//! over gates; standard errors from the complete-cycle scatter. A remote
+//! over gates; their full covariance (all lags, real and imaginary) from the
+//! complete-cycle scatter with shrinkage of the correlations, used to whiten
+//! each site's residuals; sites independent. A remote
 //! site's window is the contiguous run of gates around the echo peak, searched
 //! within SEARCH_KM (default 40) of the delay-corrected predicted half-path,
 //! whose 3-gate smoothed lag 1-3 power stays at or above FRAC (default 0.25)
@@ -71,7 +73,26 @@ fn tx_beam(d: &Dwell) -> Result<(f64, f64)> {
 }
 /// Mean lag products over cycles for gates `gates`, lags 1..=nl, and the
 /// standard error of the mean from the per-cycle gate sums.
-fn lag_products(p: &ProductDwell, gates: &[usize], nl: usize) -> Option<(Vec<C>, Vec<[f64; 2]>)> {
+/// Gate-averaged lag products of one dwell and their full covariance.
+pub struct Lags {
+    pub mean: Vec<C>,
+    /// One-sigma errors of the mean (real, imaginary) per lag.
+    pub se: Vec<[f64; 2]>,
+    /// Inverse Cholesky factor of the covariance of the mean of the 2 nl real
+    /// components ordered (Re lag 1, Im lag 1, Re lag 2, ...): whitening matrix.
+    pub whiten: DMatrix<f64>,
+    /// Schaefer-Strimmer shrinkage intensity of the correlations toward zero.
+    pub shrinkage: f64,
+    /// Mean sample correlation between real parts of adjacent lags.
+    pub adjacent_correlation: f64,
+}
+/// Lag products averaged over `gates` with the covariance of their mean from
+/// the scatter of complete code cycles. The sample correlation matrix of the
+/// 2 nl real components is shrunk toward the identity with the
+/// Schaefer-Strimmer (2005) optimal intensity (few cycles per dwell compared
+/// with 2 nl), then rescaled by the sample standard deviations and divided by
+/// the number of cycles.
+fn lag_products(p: &ProductDwell, gates: &[usize], nl: usize) -> Option<Lags> {
     let ng = p.ranges.len();
     let nc = p.cycles;
     if nc < 4 || gates.is_empty() {
@@ -103,16 +124,39 @@ fn lag_products(p: &ProductDwell, gates: &[usize], nl: usize) -> Option<(Vec<C>,
             mean[l] += r[l] / n as f64;
         }
     }
-    let mut se = vec![[0.; 2]; nl];
-    for l in 0..nl {
-        let (mut a, mut b) = (0., 0.);
-        for r in &rows {
-            a += (r[l].re - mean[l].re).powi(2);
-            b += (r[l].im - mean[l].im).powi(2);
-        }
-        se[l] = [(a / (n - 1) as f64 / n as f64).sqrt(), (b / (n - 1) as f64 / n as f64).sqrt()];
+    let m = 2 * nl;
+    // Standardized cycle vectors.
+    let comp = |r: &Vec<C>, k: usize| if k % 2 == 0 { r[k / 2].re } else { r[k / 2].im };
+    let mu: Vec<f64> = (0..m).map(|k| if k % 2 == 0 { mean[k / 2].re } else { mean[k / 2].im }).collect();
+    let sd: Vec<f64> = (0..m).map(|k| (rows.iter().map(|r| (comp(r, k) - mu[k]).powi(2)).sum::<f64>() / (n - 1) as f64).sqrt()).collect();
+    if sd.iter().any(|v| !(v.is_finite() && *v > 0.)) {
+        return None;
     }
-    Some((mean, se))
+    let w = DMatrix::from_fn(n, m, |c, k| (comp(rows[c], k) - mu[k]) / sd[k]);
+    let r = w.transpose() * &w / (n - 1) as f64;
+    // Variance of each sample correlation for the shrinkage intensity.
+    let (mut num, mut den) = (0., 0.);
+    for i in 0..m {
+        for j in 0..m {
+            if i == j {
+                continue;
+            }
+            let wbar = (0..n).map(|c| w[(c, i)] * w[(c, j)]).sum::<f64>() / n as f64;
+            let v = (0..n).map(|c| (w[(c, i)] * w[(c, j)] - wbar).powi(2)).sum::<f64>() * n as f64 / ((n - 1) as f64).powi(3);
+            num += v;
+            den += r[(i, j)].powi(2);
+        }
+    }
+    let shrinkage = if den > 0. { (num / den).clamp(0., 1.) } else { 1. };
+    let cov = DMatrix::from_fn(m, m, |i, j| {
+        let rho = if i == j { 1. } else { (1. - shrinkage) * r[(i, j)] };
+        rho * sd[i] * sd[j] / n as f64
+    });
+    let l = cov.clone().cholesky()?.l();
+    let whiten = l.try_inverse()?;
+    let se = (0..nl).map(|q| [cov[(2 * q, 2 * q)].sqrt(), cov[(2 * q + 1, 2 * q + 1)].sqrt()]).collect();
+    let adjacent_correlation = (0..nl - 1).map(|q| r[(2 * q, 2 * q + 2)]).sum::<f64>() / (nl - 1).max(1) as f64;
+    Some(Lags { mean, se, whiten, shrinkage, adjacent_correlation })
 }
 /// Contiguous echo window: (gates, power-weighted half-path, peak power over
 /// noise, 3-gate smoothed lag 1-3 power profile, its noise level).
@@ -233,6 +277,7 @@ struct Site3 {
     h2: Vec<f64>,
     data: Vec<C>,
     se: Vec<[f64; 2]>,
+    whiten: DMatrix<f64>,
 }
 fn model(s: &Site3, x: &[f64], h: f64, ne: f64, nl: usize, amp: f64) -> Vec<C> {
     let v = x[2] * s.k_enu[0] + x[3] * s.k_enu[1] + x[4] * s.k_enu[2];
@@ -247,15 +292,15 @@ fn model(s: &Site3, x: &[f64], h: f64, ne: f64, nl: usize, amp: f64) -> Vec<C> {
         z * amp
     }).collect()
 }
-/// Standardized residuals for x = [ln Ti, ln Te, vE, vN, vU, ln A_1..A_3].
+/// Whitened residuals (full per-site lag-product covariance) for x = [ln Ti,
+/// ln Te, vE, vN, vU, ln A_1..A_3].
 fn residuals(sites: &[Site3], x: &[f64], h: f64, ne: f64, nl: usize) -> Vec<f64> {
     let mut r = vec![];
     for (i, s) in sites.iter().enumerate() {
         let m = model(s, x, h, ne, nl, x[5 + i].exp());
-        for l in 0..nl {
-            r.push((s.data[l].re - m[l].re) / s.se[l][0]);
-            r.push((s.data[l].im - m[l].im) / s.se[l][1]);
-        }
+        // Whitened with the site's full lag-product covariance.
+        let e = DVector::from_iterator(2 * nl, (0..nl).flat_map(|l| [s.data[l].re - m[l].re, s.data[l].im - m[l].im]));
+        r.extend((&s.whiten * e).iter());
     }
     r
 }
@@ -359,12 +404,12 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 span = (span.0.min(t_lo), span.1.max(t_hi));
                 let t = tx_of(r_c)?;
                 let p = tri::point(&SANYA, *taz, *tel, steer, t);
-                let (data, se) = lag_products(&prod, &gates, nl).ok_or_else(|| anyhow!("remote lag products"))?;
+                let lags = lag_products(&prod, &gates, nl).ok_or_else(|| anyhow!("remote lag products"))?;
                 let sct = tri::scatter(&p, &SANYA, site, FREQ, YEAR)?;
                 cv.push(t);
                 extra.extend([t, tri::altitude_km(&p), miss, sct.k, sct.aspect_deg, sct.bistatic_angle_deg, sct.k_enu[0], sct.k_enu[1], sct.k_enu[2],
                     t_x, t_lo, t_hi, gates.len() as f64, peak_snr]);
-                sites.push((s as u8, sct, data, se));
+                sites.push((s as u8, sct, lags));
             }
             let t_cv = cv.iter().sum::<f64>() / cv.len() as f64;
             let p = tri::point(&SANYA, d.az, d.el, steer, t_cv);
@@ -375,7 +420,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
             if sg.is_empty() {
                 sg.push((0..sp.ranges.len()).min_by(|&a, &b| (sp.ranges[a] - t_cv).abs().total_cmp(&(sp.ranges[b] - t_cv).abs())).unwrap());
             }
-            let (sdata, sse) = lag_products(&sp, &sg, nl).ok_or_else(|| anyhow!("Sanya lag products"))?;
+            let slags = lag_products(&sp, &sg, nl).ok_or_else(|| anyhow!("Sanya lag products"))?;
             if let Some((_, _, _, prof, pnoise)) = signal_window(&sp, t_cv, 1., 0.) {
                 profs.insert(0, (sp.ranges.clone(), prof.iter().map(|x| x / pnoise).collect(), [sp.ranges[sg[0]], sp.ranges[*sg.last().unwrap()], t_cv]));
             }
@@ -396,7 +441,10 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
             let ti0 = jg["node"]["ti_k"].as_f64().unwrap_or(1000.);
             let te0 = jg["node"]["te_k"].as_f64().unwrap_or(1500.);
             let mut s3 = vec![];
-            for (sid, sct, data, se) in std::iter::once((2u8, ssct.clone(), sdata, sse)).chain(sites.into_iter()) {
+            let mut lagdiag = vec![];
+            for (sid, sct, lags) in std::iter::once((2u8, ssct.clone(), slags)).chain(sites.into_iter()) {
+                lagdiag.extend([lags.shrinkage, lags.adjacent_correlation]);
+                let Lags { mean: data, se, whiten, .. } = lags;
                 let key = (sid, (d.az * 10.).round() as i64, (d.el * 10.).round() as i64);
                 let theory = {
                     let mut cache = theory_cache.lock().unwrap();
@@ -410,7 +458,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                     let z: C = fir.iter().map(|(t, v)| *v * C::from_polar(1., -std::f64::consts::TAU * f * t)).sum();
                     z.norm_sqr()
                 }).collect();
-                s3.push(Site3 { theory, k_enu: sct.k_enu, h2, data, se });
+                s3.push(Site3 { theory, k_enu: sct.k_enu, h2, data, se, whiten });
             }
             // No detectable ionospheric signal at any site: nothing is reported.
             let lag1: Vec<f64> = s3.iter().map(|s| s.data[0].re / s.se[0][0]).collect();
@@ -469,6 +517,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 let xs = st.theory.spectrum_with_mass(x[0].exp(), x[1].exp(), v, hfrac, 0., ne).1;
                 row.extend([x[5 + i].exp(), x[5 + i].exp() * se(5 + i), xs]);
             }
+            row.extend(lagdiag.iter().copied());
             Ok(row)
         })();
         match res {
@@ -490,9 +539,12 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
         "wc_beam_crossing_tx_range_km", "wc_window_tx_range_min_km", "wc_window_tx_range_max_km", "wc_gate_count", "wc_peak_lag_power_over_noise",
         "amplitude_sanya", "amplitude_sigma_sanya", "cross_section_sanya",
         "amplitude_dz", "amplitude_sigma_dz", "cross_section_dz",
-        "amplitude_wc", "amplitude_sigma_wc", "cross_section_wc"];
+        "amplitude_wc", "amplitude_sigma_wc", "cross_section_wc",
+        "lag_covariance_shrinkage_sanya", "adjacent_lag_correlation_sanya",
+        "lag_covariance_shrinkage_dz", "adjacent_lag_correlation_dz",
+        "lag_covariance_shrinkage_wc", "adjacent_lag_correlation_wc"];
     let cols: Vec<(&str, Vec<f64>)> = names.iter().enumerate().map(|(k, n)| (*n, rows.iter().map(|r| r[k]).collect())).collect();
-    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit (Ne floored at 1e10 m^-3 for the Debye length). Dwells whose lag-1 SNR at the common volume is below {min_snr} at any site have no detectable signal and are not reported. Steering scale {steer}; remote delays {delays:?} us; remote gates over the contiguous echo at or above {frac} of its peak (searched within {search} km half-path of the predicted common volume), Sanya gates over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Amplitudes are the fitted mean lag-product scale over each site's averaged gates (raw receiver units); cross_section is the per-electron scattering cross-section (integral of the unnormalized spectrum) at the solution, so amplitude = C * Ne * cross_section. Formal 1-sigma from the Gauss-Newton curvature with cycle-scatter standard errors, not scaled by the reduced chi-square."))?;
+    write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit (Ne floored at 1e10 m^-3 for the Debye length). Dwells whose lag-1 SNR at the common volume is below {min_snr} at any site have no detectable signal and are not reported. Steering scale {steer}; remote delays {delays:?} us; remote gates over the contiguous echo at or above {frac} of its peak (searched within {search} km half-path of the predicted common volume), Sanya gates over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Amplitudes are the fitted mean lag-product scale over each site's averaged gates (raw receiver units); cross_section is the per-electron scattering cross-section (integral of the unnormalized spectrum) at the solution, so amplitude = C * Ne * cross_section. Likelihood: residuals of each site whitened with its full covariance of the gate-averaged lag products (real and imaginary parts of all lags), estimated from the scatter of complete code cycles with the correlations shrunk toward zero (Schaefer-Strimmer intensity, stored with the mean adjacent-lag correlation); sites independent. Formal 1-sigma from the Gauss-Newton curvature of that likelihood, not scaled by the reduced chi-square."))?;
     println!("{} dwells fitted", rows.len());
     Ok(())
 }
