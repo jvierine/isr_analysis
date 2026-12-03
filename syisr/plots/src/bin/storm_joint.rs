@@ -10,6 +10,8 @@
 //! recorded in the HDF5 product. H+ is zero at and below
 //! 500 km by model construction and is drawn as such. Profiles whose optimizer
 //! did not converge are kept and counted. Labels use China local time (UTC+8).
+//! STORM_MARK_ALT_KM="centre[,low,high]" marks an altitude (solid) and an
+//! interval (dashed) on every panel.
 use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, NaiveDate};
 use rustplotlib::*;
@@ -225,6 +227,20 @@ fn main() -> Result<()> {
         ax.xticklabels = Some(labels.clone());
         let mut p = Panel::new(Rect::new(20., y, 130., hgt), ax);
         p.push(Layer::Pcolormesh(Field::new(xe.clone(), ye.clone(), cells, scale)?));
+        // Optional marker: STORM_MARK_ALT_KM="centre[,low,high]" draws a solid
+        // line at centre and dashed lines at low and high (e.g. the tri-static
+        // common-volume altitude and its averaged echo window).
+        if let Ok(m) = std::env::var("STORM_MARK_ALT_KM") {
+            let z: Vec<f64> = m.split(',').filter_map(|x| x.parse().ok()).collect();
+            for (i, h) in z.iter().enumerate() {
+                let mut l = Line::new(vec![[0., *h], [ndays as f64, *h]], "#ffffff");
+                l.width_pt = if i == 0 { 1.0 } else { 0.6 };
+                if i > 0 {
+                    l.dash = Some("1.2 0.8".into());
+                }
+                p.push(Layer::Line(l));
+            }
+        }
         f.panels.push(p);
         let mut bar = Colorbar::new(Rect::new(154., y, 2.5, hgt), scale, label, cticks);
         bar.horizontal = false;
