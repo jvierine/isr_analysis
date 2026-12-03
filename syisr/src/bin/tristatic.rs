@@ -110,8 +110,9 @@ fn lag_products(p: &ProductDwell, gates: &[usize], nl: usize) -> Option<(Vec<C>,
     }
     Some((mean, se))
 }
-/// Contiguous echo window: (gates, power-weighted half-path, peak power over noise).
-fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Option<(Vec<usize>, f64, f64)> {
+/// Contiguous echo window: (gates, power-weighted half-path, peak power over
+/// noise, 3-gate smoothed lag 1-3 power profile, its noise level).
+fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Option<(Vec<usize>, f64, f64, Vec<f64>, f64)> {
     let (ng, nc) = (p.ranges.len(), p.cycles);
     if nc < 4 { return None; }
     let mut pw = vec![0.; ng];
@@ -136,7 +137,7 @@ fn signal_window(p: &ProductDwell, centre: f64, search: f64, frac: f64) -> Optio
     let gates: Vec<usize> = (lo..=hi).collect();
     let w: f64 = gates.iter().map(|&g| pw[g].max(0.)).sum();
     let r = gates.iter().map(|&g| pw[g].max(0.) * p.ranges[g]).sum::<f64>() / w.max(1e-300);
-    Some((gates, r, sm[pk] / noise))
+    Some((gates, r, sm[pk] / noise, sm, noise))
 }
 fn load_remote(root: &str) -> Result<(Campaign, Site)> {
     Ok((campaign::load(&Path::new(root).join("campaign.h5"))?, station(root)?))
@@ -319,13 +320,23 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
     }
     let fir = syisr_ac::receiver_filter::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("calibration/receiver_100khz.h5"), 1e-6, 131e-6)?;
     let theory_cache: std::sync::Mutex<HashMap<(u8, i64, i64), Theory>> = std::sync::Mutex::new(HashMap::new());
-    let rows: Vec<Vec<f64>> = sc.dwells.par_iter().filter_map(|d| {
+    // Optional diagnostics: TRISTATIC_TIME_RANGE="t0,t1" (UTC unix s) limits
+    // the dwells; TRISTATIC_DUMP=DIR writes each fitted dwell's measured lag
+    // products, standard errors, fitted model and power profiles to DIR.
+    let trange: Option<(f64, f64)> = std::env::var("TRISTATIC_TIME_RANGE").ok().and_then(|v| {
+        let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+        (p.len() == 2).then(|| (p[0], p[1]))
+    });
+    let dump = std::env::var("TRISTATIC_DUMP").ok();
+    if let Some(d) = &dump { std::fs::create_dir_all(d)?; }
+    let rows: Vec<Vec<f64>> = sc.dwells.par_iter().filter(|d| trange.is_none_or(|(a, b)| d.end > a && d.start < b)).filter_map(|d| {
         let res = (|| -> Result<Vec<f64>> {
             let mid = 0.5 * (d.start + d.end);
             let mut sites = vec![];
             let mut span = (f64::INFINITY, f64::NEG_INFINITY);
             let mut cv = vec![];
             let mut extra = vec![];
+            let mut profs = vec![];
             for (s, (list, (_, site))) in rdw.iter().zip(&rem).enumerate() {
                 let (rd, (taz, tel)) = list.iter().filter(|(r, _)| r.start < d.end && r.end > d.start)
                     .max_by(|a, b| a.0.pulses.cmp(&b.0.pulses)).ok_or_else(|| anyhow!("no remote dwell"))?;
@@ -334,7 +345,8 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 let path = tri::path_km(&SANYA, *taz, *tel, steer, t_x, site);
                 let half = 0.5 * (path + CKM_US * delays[s]);
                 let prod: ProductDwell = campaign::load(&decoded(remotes[s], rd.id))?;
-                let (gates, r_c, peak_snr) = signal_window(&prod, half, search, frac).ok_or_else(|| anyhow!("no remote echo"))?;
+                let (gates, r_c, peak_snr, prof, pnoise) = signal_window(&prod, half, search, frac).ok_or_else(|| anyhow!("no remote echo"))?;
+                profs.push((prod.ranges.clone(), prof.iter().map(|x| x / pnoise).collect::<Vec<f64>>(), [prod.ranges[gates[0]], prod.ranges[*gates.last().unwrap()], half]));
                 let tx_of = |r: f64| tri::range_for_path(&SANYA, *taz, *tel, steer, 2. * r - CKM_US * delays[s], site);
                 let (t_lo, t_hi) = (tx_of(prod.ranges[gates[0]])?, tx_of(prod.ranges[*gates.last().unwrap()])?);
                 span = (span.0.min(t_lo), span.1.max(t_hi));
@@ -357,6 +369,9 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 sg.push((0..sp.ranges.len()).min_by(|&a, &b| (sp.ranges[a] - t_cv).abs().total_cmp(&(sp.ranges[b] - t_cv).abs())).unwrap());
             }
             let (sdata, sse) = lag_products(&sp, &sg, nl).ok_or_else(|| anyhow!("Sanya lag products"))?;
+            if let Some((_, _, _, prof, pnoise)) = signal_window(&sp, t_cv, 1., 0.) {
+                profs.insert(0, (sp.ranges.clone(), prof.iter().map(|x| x / pnoise).collect(), [sp.ranges[sg[0]], sp.ranges[*sg.last().unwrap()], t_cv]));
+            }
             let ssct = tri::scatter(&p, &SANYA, &SANYA, FREQ, YEAR)?;
             // Ne and H+ from the Sanya full-profile fit at the common volume.
             let job = job_of.get(&d.id).ok_or_else(|| anyhow!("no visit job"))?;
@@ -393,6 +408,31 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 x[5 + i] = (s.data[0].re / m[0].re).abs().max(1e-30).ln();
             }
             let (x, chi2, dof, cov, conv) = lm(&s3, x, hfrac, ne, nl);
+            if let Some(dir) = &dump {
+                let f = hdf5::File::create(Path::new(dir).join(format!("dwell_{:06}.h5", d.id)))?;
+                let a = |n: &str, v: f64| -> Result<()> { f.new_attr::<f64>().shape(()).create(n)?.write_scalar(&v)?; Ok(()) };
+                a("utc_unix_s", mid)?; a("tx_azimuth_deg", d.az)?; a("tx_elevation_deg", d.el)?; a("cv_altitude_km", z_cv)?;
+                a("ne_m3_sanya", ne)?; a("h_fraction", hfrac)?; a("ti_k", x[0].exp())?; a("te_k", x[1].exp())?;
+                a("v_east_m_s", x[2])?; a("v_north_m_s", x[3])?; a("v_up_m_s", x[4])?;
+                a("reduced_chi_square", chi2 / dof.max(1) as f64)?; a("converged", f64::from(u8::from(conv)))?;
+                for (i, (st, name)) in s3.iter().zip(["sanya", "dz", "wc"]).enumerate() {
+                    let g = f.create_group(name)?;
+                    let m = model(st, &x, hfrac, ne, nl, x[5 + i].exp());
+                    let w = |n: &str, v: Vec<f64>| -> Result<()> { g.new_dataset_builder().with_data(&v).create(n)?; Ok(()) };
+                    w("lag_us", (1..=nl).map(|l| l as f64 * 10.).collect())?;
+                    w("data_re", st.data.iter().map(|z| z.re).collect())?;
+                    w("data_im", st.data.iter().map(|z| z.im).collect())?;
+                    w("se_re", st.se.iter().map(|z| z[0]).collect())?;
+                    w("se_im", st.se.iter().map(|z| z[1]).collect())?;
+                    w("model_re", m.iter().map(|z| z.re).collect())?;
+                    w("model_im", m.iter().map(|z| z.im).collect())?;
+                    if let Some((r, pr, win)) = profs.get(i) {
+                        w("profile_range_km", r.clone())?;
+                        w("profile_lag_power_over_noise", pr.clone())?;
+                        w("window_range_km", win.to_vec())?;
+                    }
+                }
+            }
             let se = |k: usize| cov.as_ref().map_or(f64::NAN, |c| c[(k, k)].max(0.).sqrt());
             let snr: Vec<f64> = s3.iter().map(|s| s.data[0].re / s.se[0][0]).collect();
             let ax = tri::magnetic_axes(ssct.b_enu);
