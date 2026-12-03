@@ -9,6 +9,12 @@ fn main() -> Result<()> {
         "index RAW OUT_H5 | prepare INDEX_H5 OUTPUT_DIR"
     );
     match a[1].as_str() {
+        "uncertainty-normal" => {
+            ensure!(a.len() == 5, "uncertainty-normal INPUT FIT_H5 OUTPUT_H5");
+            syisr_ac::lp480_fit::uncertainty_normal(
+                Path::new(&a[2]), Path::new(&a[3]), Path::new(&a[4]),
+            )?;
+        }
         "receiver-raw-tail" => {syisr_ac::lp480_receiver::raw_tail(Path::new(&a[2]),Path::new(&a[3]))?;}
         "receiver-stored-tail" => {syisr_ac::lp480_receiver::stored_tail(Path::new(&a[2]),Path::new(&a[3]))?;}
         "receiver-copy-covariance" => {syisr_ac::lp480_receiver::copy_covariance(Path::new(&a[2]),Path::new(&a[3]))?;}

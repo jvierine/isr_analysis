@@ -1704,6 +1704,58 @@ fn penalty(z: f64, delta: f64) -> f64 {
 /// A sampled H profile-cost diagnostic. Spatial priors stay fixed; all temporal
 /// priors are removed and all beam Ne/Ti/Te/vi are reoptimized for each shape.
 /// Width-grid profiling is approximate; these are NOT calibrated confidence limits.
+/// Data-only curvature at the archived fit, with shared hydrogen coordinates.
+pub fn uncertainty_normal(root: &Path, fit_path: &Path, output: &Path) -> Result<()> {
+    let fit: WindowFit = campaign::load(fit_path)?;
+    let reference: Reference = campaign::load(
+        &root.join("references").join(format!("{}.h5", fit.start_utc_s)),
+    )?;
+    let background: Background = campaign::load(&root.join("background.h5"))?;
+    let gains: BTreeMap<String, f64> = campaign::load(&root.join("calibration.h5"))?;
+    ensure!(fit.metadata["helium_fixed_zero"] == true, "expected fixed helium");
+    let mut beams = Vec::new();
+    for beam in &fit.beams {
+        let decoded = campaign::load(&root.join("products").join(format!("{}.h5", beam.id)))?;
+        let key = format!("{:.2}-{:.2}", beam.azimuth_deg, beam.elevation_deg);
+        let p = prepare(decoded, &reference, &background, gains[&key], &[])?;
+        let a = p.spline.controls();
+        let b = beam.spline.controls();
+        ensure!(
+            a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-8),
+            "spline replay mismatch for {}: {} vs {} controls, ends {:?} vs {:?}",
+            beam.id, a.len(), b.len(), a.last(), b.last()
+        );
+        ensure!(p.gate == beam.measurement_gate && p.lag == beam.measurement_lag, "ACF indexing mismatch");
+        let (residual, jac) = p.problem.evaluate(&coupled::encode(&beam.controls), true)?;
+        let nr = 2 * p.gate.len();
+        let replay = (0..nr).map(|i| {
+            (residual[i] - beam.residual[i / 2][i % 2]).abs()
+        }).fold(0., f64::max);
+        ensure!(replay < 1e-3, "archived ACF replay mismatch: {} {:.6}", beam.id, replay);
+        let local = beam.controls.len() * 4;
+        let cols: Vec<_> = (0..local).map(|i| 6*(i/4)+i%4).chain([4, 10]).collect();
+        let mut design = nalgebra::DMatrix::from_fn(nr, cols.len(), |i, j| jac[(i, cols[j])]);
+        // Use the same Huber weights as the archived fit, with no prior curvature.
+        for i in 0..nr {
+            design.row_mut(i).scale_mut((3. / residual[i].abs().max(3.)).sqrt());
+        }
+        let normal = design.transpose() * design;
+        let weights: Vec<Vec<(usize, f64)>> = beam.altitude_km.iter()
+            .map(|z| beam.spline.weights(*z)).collect();
+        let h_grad: Vec<_> = beam.altitude_km.iter().map(|z| {
+            let (_, g) = fit.shape.evaluate(*z, [fit.shared_parameters[0], fit.shared_parameters[1]]);
+            g.map(|v| v * spline::h_weight(*z))
+        }).collect();
+        let flattened: Vec<_> = normal.iter().copied().collect();
+        beams.push(serde_json::json!({
+            "id": beam.id, "local_count":local, "normal":flattened,
+            "weights":weights, "h_gradient":h_grad, "replay_max_sigma":replay,
+            "residual_scale":beam.raw_reduced_chi_square.max(1.).sqrt()
+        }));
+    }
+    campaign::save(output, &serde_json::json!({"beams":beams,"status":fit.status}))?;
+    Ok(())
+}
 pub fn profile_h_case(root: &Path, fit_path: &Path, out: &Path, case: usize) -> Result<()> {
     ensure!(case<19,"invalid H profile case");
     let fit:WindowFit=campaign::load(fit_path)?;
