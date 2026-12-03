@@ -815,6 +815,49 @@ mod tests {
         (p, n)
     }
     #[test]
+    fn near_perpendicular_range_mixed_lags_recover_drift_and_density() {
+        // Two overlapping source cells illuminate the same gate. Fit absolute
+        // density and signed velocity jointly at fixed temperature/composition.
+        let (mut problem, mut truth) = fixture();
+        truth.power_adu2 = 1.2;
+        truth.h_fraction = 0.1;
+        truth.he_fraction = 0.;
+        truth.o_fraction = 0.9;
+        let recipe: crate::sanya::config::Analysis =
+            serde_json::from_str(include_str!("../sanya/config/ac-joint.json")).unwrap();
+        let mut model = recipe.brownian.unwrap();
+        model.angle_samples = 4;
+        model.step_hz = 50.;
+        let k = 4. * std::f64::consts::PI * recipe.radar_hz / 299792458.;
+        let cell = &mut problem.cells[0];
+        cell.theory = Arc::new(Theory::with_model(40000., 0.2, k, 500., Some(model.clone())).unwrap());
+        cell.density_calibration = Some((1200., 600., 1.));
+        let other = Cell {
+            theory: Arc::new(Theory::with_model(40050., 0.7, k, 500., Some(model)).unwrap()),
+            density_calibration: Some((1200., 615., 1.)), shape_density_m3: None,
+            knot_weights: vec![(0,1.)], h_knot_weights: None, composition: None,
+            terms: cell.terms.clone(),
+        };
+        problem.cells.push(other);
+        for measured in &mut problem.products { measured.value = [0.; 2]; }
+        let x = encode(&[truth.clone()]);
+        for cell in &problem.cells {
+            let spectrum = problem.spectrum(&cell.theory, &problem.local(&x, cell), 1e11, cell.density_calibration).unwrap();
+            for t in &cell.terms {
+                let z: C = t.kernel.iter().zip(&spectrum).map(|(k,s)| *k * *s).sum();
+                problem.products[t.measurement].value[0] += z.re;
+                problem.products[t.measurement].value[1] += z.im;
+            }
+        }
+        let mut seed = truth.clone();
+        seed.power_adu2 *= 0.8;
+        seed.velocity_m_s = -35.;
+        let fixed = [1,2,4,5].map(|i| (i,x[i]));
+        let fit = problem.solve(&[seed], 25, &fixed).unwrap();
+        assert!((fit.nodes[0].velocity_m_s - truth.velocity_m_s).abs() < 0.1);
+        assert!((fit.nodes[0].power_adu2 / truth.power_adu2 - 1.).abs() < 0.001);
+    }
+    #[test]
     fn proportional_lag_reuse_matches_full_spectral_sums_and_ad() {
         let (mut p,mut n)=fixture();n.power_adu2=1.;p.cells[0].density_calibration=Some((700.,725.,1.));
         for j in (1..p.cells[0].terms.len()).step_by(2){p.cells[0].terms[j].kernel=p.cells[0].terms[j-1].kernel.iter().map(|v|*v*0.37).collect();}

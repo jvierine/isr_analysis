@@ -44,7 +44,7 @@ pub fn daily_index(indices:&[PathBuf],start:i64,end:i64,out:&Path)->Result<()> {
     ensure!(end-start==86400&&start.rem_euclid(86400)==0,"expected a UTC calendar day");
     let mut merged:Option<Manifest>=None;
     for p in indices{let mut next:Manifest=campaign::load(p)?;next.jobs.retain(|j|j.start>=start&&j.start<end);
-        if let Some(m)=&mut merged{ensure!(m.pulse_us==next.pulse_us&&m.ipp_s==next.ipp_s&&m.header_utc_offset_s==next.header_utc_offset_s,"daily layout/clock mismatch");m.jobs=merge_jobs(std::mem::take(&mut m.jobs),next.jobs)?;m.quarantined_segments.extend(next.quarantined_segments);m.clock_repairs.extend(next.clock_repairs);}else{merged=Some(next);}}
+        if let Some(m)=&mut merged{ensure!(m.raw_delay_us==next.raw_delay_us && m.pulse_us==next.pulse_us&&m.ipp_s==next.ipp_s&&m.header_utc_offset_s==next.header_utc_offset_s,"daily layout/clock mismatch");m.jobs=merge_jobs(std::mem::take(&mut m.jobs),next.jobs)?;m.quarantined_segments.extend(next.quarantined_segments);m.clock_repairs.extend(next.clock_repairs);}else{merged=Some(next);}}
     let mut m=merged.ok_or_else(||anyhow::anyhow!("no acquisition indices"))?;
     let(jobs,excluded,removed,_)=dedup_jobs(m.jobs)?;m.jobs=jobs;m.quarantined_segments.extend(excluded.clone());
     campaign::save(out,&m)?;
@@ -331,7 +331,7 @@ mod tests {
         let root=std::env::temp_dir().join(format!("lp480-daily-{}",std::process::id()));std::fs::create_dir_all(&root)?;
         let raw=root.join("raw.dat");std::fs::write(&raw,vec![0u8;lp480::FRAME*4])?;
         let job=|t|Job{id:format!("{t}-0-0"),start:t,az:0.,el:90.,front_us:767.,parts:vec![lp480::Part{file:raw.display().to_string(),offset:0,pulses:1,block:t}]};
-        let mut m=Manifest{schema:"test".into(),header_utc_offset_s:28800,clock_repairs:vec![],quarantined_segments:vec![],raw_root:root.display().to_string(),jobs:vec![job(-1800),job(0)],pulse_us:480.,ipp_s:0.016};
+        let mut m=Manifest{raw_delay_us:0.,schema:"test".into(),header_utc_offset_s:28800,clock_repairs:vec![],quarantined_segments:vec![],raw_root:root.display().to_string(),jobs:vec![job(-1800),job(0)],pulse_us:480.,ipp_s:0.016};
         campaign::save(&root.join("a.h5"),&m)?;m.jobs=vec![job(0),job(84600),job(86400)];m.jobs[0].parts[0].offset=lp480::FRAME as u64;
         campaign::save(&root.join("b.h5"),&m)?;daily_index(&[root.join("a.h5"),root.join("b.h5")],0,86400,&root.join("out.h5"))?;
         let result:Manifest=campaign::load(&root.join("out.h5"))?;assert_eq!(result.jobs.iter().map(|j|j.start).collect::<Vec<_>>(),vec![0,84600]);assert_eq!(result.jobs[0].parts.len(),2);

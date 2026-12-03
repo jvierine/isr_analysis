@@ -627,7 +627,7 @@ pub fn prepare(
 ) -> Result<Prepared> {
     validate_fit_receiver(&d.schema, &b)?;
     let top = lp480::beam_top_km(&d.job);
-    let s = Spline::adaptive_to(top as f64);
+    let s = Spline::model_to(top as f64);
     let zc = s.controls();
     let products = observations(&d, b);
     ensure!(products.0.len() > 100, "insufficient products");
@@ -726,6 +726,8 @@ pub fn prepare(
     let mut cache = BTreeMap::<i64, Arc<Theory>>::new();
     let nf = 201;
     let frequency: Vec<_> = (0..nf).map(|i| -50000. + i as f64 * 500.).collect();
+    let year = lp480::decimal_year(d.job.start)?;
+    let finite_beam = crate::sanya::config::configured_model()?.is_some();
     for zz in (50..top + 100).step_by(5) {
         let z = zz as f64 + 2.5;
         let edge = [
@@ -733,16 +735,19 @@ pub fn prepare(
             2. * lp480::range(zz as f64 + 5., d.job.el) / C_KM,
         ];
         let rr = lp480::range(z, d.job.el);
-        let bucket = if z < 300. {
+        let legacy_bucket = if z < 300. {
             (z / 15.).round() as i64 * 15
         } else {
             (z / 50.).round() as i64 * 50
         };
+        let near = finite_beam && Theory::beam_field_at_year(rr, d.job.az, d.job.el, year)?.1 < 4.5;
+        let evaluation_height = if near { z } else { legacy_bucket as f64 };
+        let bucket = evaluation_height.to_bits() as i64;
         let theory = if let Some(t) = cache.get(&bucket) {
             t.clone()
         } else {
             let mut t = Theory::from_beam_at_year(
-                lp480::range(bucket as f64, d.job.el),
+                lp480::range(evaluation_height, d.job.el),
                 d.job.az,
                 d.job.el,
                 500.,
@@ -753,7 +758,7 @@ pub fn prepare(
                     interpolate(
                         &r.altitude_km,
                         &r.heavy_fractions.iter().map(|v| v[c]).collect::<Vec<_>>(),
-                        bucket as f64,
+                        evaluation_height,
                     )
                 })
                 .collect();
@@ -806,7 +811,7 @@ pub fn prepare(
     let problem = Problem {
         coordinate_priors: priors,
         frequency_hz: frequency,
-        radar_frequency_hz: 430.2e6,
+        radar_frequency_hz: crate::theory::radar_frequency_hz(),
         shape_density_m3: 5e11,
         cells,
         products: products.0,
@@ -927,6 +932,15 @@ pub fn fit(
     let reference: Reference = campaign::load(&root.join("references").join(format!("{time}.h5")))?;
     let bg: Background = campaign::load(&root.join("background.h5"))?;
     let gains: BTreeMap<String, f64> = campaign::load(&root.join("calibration.h5"))?;
+    let model = crate::sanya::config::configured_model()?;
+    let calibration_meta = root.join("calibration_metadata.h5");
+    if model.is_some() || calibration_meta.exists() {
+        let meta: serde_json::Value = campaign::load(&calibration_meta)?;
+        ensure!(meta["brownian"] == serde_json::to_value(&model)?
+            && meta["raw_delay_us"].as_f64().unwrap_or(0.) == manifest.raw_delay_us
+            && meta["radar_hz"].as_f64().map_or(model.is_none(), |hz| hz == crate::theory::radar_frequency_hz()),
+            "recompute LP480 gain with the selected scattering model and carrier");
+    }
     let jobs: Vec<_> = manifest.jobs.iter().filter(|j| j.start == time).collect();
     let mut neighbors = vec![];
     let fixed_context=std::env::var("SYISR_FIXED_TIME_CONTEXT").ok();
@@ -961,7 +975,7 @@ pub fn fit(
     for j in jobs {
         if !gains.contains_key(&format!("{:.2}-{:.2}", j.az, j.el)) {
             let aspect = minimum_aspect(j)?;
-            unsupported_beams.push(serde_json::json!({"azimuth_deg":j.az,"elevation_deg":j.el,"minimum_aspect_deg":aspect,"reason":if aspect<=3.{"Finite-pulse support approaches within3degrees of perpendicular B; collisionless model not validated"}else{"No supported empirical density calibration"}}));
+            unsupported_beams.push(serde_json::json!({"azimuth_deg":j.az,"elevation_deg":j.el,"minimum_aspect_deg":aspect,"reason":if aspect<=3. && crate::sanya::config::configured_model()?.is_none(){"Finite-pulse support approaches within3degrees of perpendicular B; collisionless model not validated"}else{"No supported empirical density calibration"}}));
             continue;
         }
         let d: Decoded = campaign::load(&root.join("products").join(format!("{}.h5", j.id)))?;
@@ -1353,6 +1367,8 @@ pub fn fit(
             .unwrap_or("unspecified reference")
     ));
     value.metadata["density_calibration"] = calibration;
+    value.metadata["brownian"] = serde_json::to_value(crate::sanya::config::configured_model()?)?;
+    value.metadata["receiver_raw_delay_subtracted_us"]=serde_json::json!(manifest.raw_delay_us);
     value.metadata["fit_top_altitude_km"] = serde_json::json!(lp480::configured_top_km());
     if let Ok(width) = std::env::var("SYISR_LP480_MIN_H_WIDTH_KM") {
         value.metadata["minimum_h_width_km"] = serde_json::json!(width.parse::<f64>()?);
@@ -1390,19 +1406,30 @@ pub fn calibrate(root: &Path) -> Result<()> {
     } else {
         None
     };
+    ensure!(l2.is_some() || std::env::var_os("SYISR_REQUIRE_L2_DENSITY").is_none(),
+        "import matched L2 density_reference.h5 before calibrating this recipe");
+    let model = crate::sanya::config::configured_model()?;
     let mut all = BTreeMap::<String, Vec<f64>>::new();
     let mut theory_cache = BTreeMap::new();
     let mut aspect_cache = BTreeMap::new();
+    let mut cache_day = None;
     for j in m.jobs.iter().filter(|j| j.start % 7200 == 0) {
         let density_profile = l2.as_ref().and_then(|v| v.get(&j.id));
         if l2.is_some() && density_profile.is_none() {
             continue;
         }
+        // Share daily geometry, keeping a long campaign tied to its observation epoch.
+        let day = j.start.div_euclid(86_400);
+        if cache_day != Some(day) {
+            theory_cache.clear();
+            aspect_cache.clear();
+            cache_day = Some(day);
+        }
         let beam_key = (j.az.to_bits(), j.el.to_bits());
         if !aspect_cache.contains_key(&beam_key) {
             aspect_cache.insert(beam_key, minimum_aspect(j)?);
         }
-        if aspect_cache[&beam_key] <= 3. {
+        if aspect_cache[&beam_key] <= 3. && model.is_none() {
             continue;
         }
         let d: Decoded = campaign::load(&root.join("products").join(format!("{}.h5", j.id)))?;
@@ -1493,7 +1520,7 @@ pub fn calibrate(root: &Path) -> Result<()> {
             "density_source":if l2.is_some(){"Supplied L2"}else{"IRI"},
             "method":"Fixed empirical gain per beam; screened F-region short-lag samples at2-hour intervals; finite480us pulse density weighting",
             "qualification":"Not an absolute system calibration; IRI temperatures and heavy-ion proportions enter reference spectral shape",
-            "calibrated_beams":gains.len()
+            "calibrated_beams":gains.len(),"raw_delay_us":m.raw_delay_us,"brownian":crate::sanya::config::configured_model()?,"radar_hz":crate::theory::radar_frequency_hz()
         }),
     )?;
     Ok(())
@@ -1707,6 +1734,8 @@ fn penalty(z: f64, delta: f64) -> f64 {
 /// Data-only curvature at the archived fit, with shared hydrogen coordinates.
 pub fn uncertainty_normal(root: &Path, fit_path: &Path, output: &Path) -> Result<()> {
     let fit: WindowFit = campaign::load(fit_path)?;
+    ensure!(fit.metadata["brownian"] == serde_json::to_value(crate::sanya::config::configured_model()?)?,
+        "uncertainty replay requires the scattering model of the nominal fit");
     let reference: Reference = campaign::load(
         &root.join("references").join(format!("{}.h5", fit.start_utc_s)),
     )?;

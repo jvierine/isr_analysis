@@ -132,6 +132,9 @@ pub struct Job {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Manifest {
+    /// Raw hardware delay subtracted from the header gate front before decoding.
+    #[serde(default)]
+    pub raw_delay_us: f64,
     #[serde(default)]
     pub quarantined_segments: Vec<serde_json::Value>,
     #[serde(default)]
@@ -204,6 +207,7 @@ pub(crate) fn index_with_offset(
         std::env::var_os("SYISR_QUARANTINE_CORRUPT_FRAMES").is_some(),
     )
 }
+#[cfg(test)]
 fn index_with_options(
     raw: &Path,
     out: &Path,
@@ -388,7 +392,15 @@ fn index_with_recovery(
         }
         eprintln!("INDEX {} pulses={total}", p.display());
     }
+    let raw_delay_us: f64 = std::env::var("SYISR_LP480_RAW_DELAY_US")
+        .unwrap_or_else(|_| "0".into()).parse()?;
+    ensure!(raw_delay_us.abs() < 200., "invalid LP480 receiver delay in microseconds");
+    // Change the physical gate origin after validating the unmodified headers.
+    for job in jobs.values_mut() {
+        job.front_us -= raw_delay_us;
+    }
     let m = Manifest {
+        raw_delay_us,
         quarantined_segments,
         header_utc_offset_s,
         clock_repairs: vec![],

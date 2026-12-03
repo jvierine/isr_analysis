@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "radar_hz": 430200000,
+  "brownian": null,
+  "operation": {
+    "type": "lp480_prepare",
+    "index": "may-input/index.h5",
+    "output": "may-input/products",
+    "pulse_covariance": true
+  }
+}

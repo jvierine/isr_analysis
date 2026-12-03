@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "radar_hz": 430200000,
+  "brownian": {
+    "beam_fwhm_deg": 1.0,
+    "angle_samples": 24,
+    "step_hz": 10.0,
+    "electron_parallel_s": 183.0,
+    "electron_perp_s": 312.0,
+    "proton_collision_s": 11.64,
+    "heavy_collision_s": 2.07
+  },
+  "operation": {
+    "type": "lp480_profile",
+    "input": "may-input",
+    "output": "may-profile-v1",
+    "window": "all",
+    "previous": null,
+    "iterations": 120,
+    "top_km": 1800,
+    "coarse_topside": false,
+    "profile_curvature": true
+  }
+}

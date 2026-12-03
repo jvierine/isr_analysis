@@ -55,8 +55,6 @@ use syisr_ac::theory::Theory;
 use syisr_ac::tristatic::{self as tri, Site, DANZHOU, SANYA, WENCHANG};
 
 const CKM_US: f64 = 0.299792458; // km per microsecond
-const FREQ: f64 = 430.2e6;
-const YEAR: f64 = 2025.42;
 /// Lower bound on the Ne used for the Debye length [m^-3].
 const NE_FLOOR: f64 = 1e10;
 
@@ -281,6 +279,10 @@ fn decoded(root: &str, id: usize) -> PathBuf {
 }
 fn write_columns(path: &str, cols: &[(&str, Vec<f64>)], desc: &str) -> Result<()> {
     let f = hdf5::File::create(path)?;
+    syisr_ac::sanya::config::write_recipe(&f)?;
+    if let Some(model)=syisr_ac::sanya::config::configured_model()? {
+        f.new_dataset_builder().with_data(serde_json::to_string(&model)?.as_bytes()).create("brownian_config_json_utf8")?;
+    }
     for (n, v) in cols {
         f.new_dataset_builder().with_data(v.as_slice()).create(*n)?;
     }
@@ -454,7 +456,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
         for &d in &j.dwells { job_of.insert(d, j.id.clone()); }
     }
     let fir = syisr_ac::receiver_filter::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("calibration/receiver_100khz.h5"), 1e-6, 131e-6)?;
-    let theory_cache: std::sync::Mutex<HashMap<(u8, i64, i64), Theory>> = std::sync::Mutex::new(HashMap::new());
+    let theory_cache: std::sync::Mutex<HashMap<(u8, u64, u64, u64), Theory>> = std::sync::Mutex::new(HashMap::new());
     // Optional diagnostics: TRISTATIC_TIME_RANGE="t0,t1" (UTC unix s) limits
     // the dwells; TRISTATIC_DUMP=DIR writes each fitted dwell's measured lag
     // products, standard errors, fitted model and power profiles to DIR.
@@ -496,7 +498,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                 let t = tx_of(r_c)?;
                 let p = tri::point(&SANYA, *taz, *tel, steer, t);
                 let lags = lag_products(&prod, &gates, Some(&gw), nl).ok_or_else(|| anyhow!("remote lag products"))?;
-                let sct = tri::scatter(&p, &SANYA, site, FREQ, YEAR)?;
+                let sct = tri::scatter(&p, &SANYA, site, syisr_ac::theory::radar_frequency_hz(), syisr_ac::lp480::decimal_year(d.start as i64)?)?;
                 cv.push(t);
                 extra.extend([t, tri::altitude_km(&p), miss, sct.k, sct.aspect_deg, sct.bistatic_angle_deg, sct.k_enu[0], sct.k_enu[1], sct.k_enu[2],
                     t_x, t_lo, t_hi, gates.len() as f64, peak_snr]);
@@ -539,7 +541,7 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
             // Sanya diagnostic profile (always inserted first, so site order holds).
             let sprof = power_profile(&sp).map_or(vec![f64::NAN; sp.ranges.len()], |(_, prof, pnoise)| prof.iter().map(|x| x / pnoise).collect());
             profs.insert(0, (sp.ranges.clone(), sprof, [sp.ranges[sg[0]], sp.ranges[*sg.last().unwrap()], t_cv]));
-            let ssct = tri::scatter(&p, &SANYA, &SANYA, FREQ, YEAR)?;
+            let ssct = tri::scatter(&p, &SANYA, &SANYA, syisr_ac::theory::radar_frequency_hz(), syisr_ac::lp480::decimal_year(d.start as i64)?)?;
             // Ne and H+ from the Sanya full-profile fit at the common volume.
             let job = job_of.get(&d.id).ok_or_else(|| anyhow!("no visit job"))?;
             let jf: serde_json::Value = campaign::load(&Path::new(joint_root).join("joint-fits").join(format!("{job}.h5")))?;
@@ -560,14 +562,20 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
             for (sid, sct, lags) in std::iter::once((2u8, ssct.clone(), slags)).chain(sites.into_iter()) {
                 lagdiag.extend([lags.shrinkage, lags.adjacent_correlation]);
                 let Lags { mean: data, se, whiten, .. } = lags;
-                let key = (sid, (d.az * 10.).round() as i64, (d.el * 10.).round() as i64);
-                let theory = {
+                // The power-weighted common volume moves between dwells. Only
+                // identical geometry can share the dielectric-response tables.
+                let key = (sid, sct.k.to_bits(), sct.b_nt.to_bits(), sct.aspect_deg.to_bits());
+                let cached = theory_cache.lock().unwrap().get(&key).cloned();
+                let theory = if let Some(theory) = cached {
+                    theory
+                } else {
+                    // Building the table uses Rayon. Release the mutex first so
+                    // a worker waiting on another dwell cannot block the pool.
+                    let theory = Theory::at_field_with_k(sct.b_nt, sct.aspect_deg, sct.k, 100.)?;
                     let mut cache = theory_cache.lock().unwrap();
-                    if let Some(t) = cache.get(&key) { t.clone() } else {
-                        let t = Theory::at_field_with_k(sct.b_nt, sct.aspect_deg, sct.k, 100.)?;
-                        cache.insert(key, t.clone());
-                        t
-                    }
+                    if cache.len() >= 6 { cache.clear(); }
+                    cache.insert(key, theory.clone());
+                    theory
                 };
                 let h2: Vec<f64> = theory.f.iter().map(|&f| {
                     let z: C = fir.iter().map(|(t, v)| *v * C::from_polar(1., -std::f64::consts::TAU * f * t)).sum();

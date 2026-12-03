@@ -1,5 +1,7 @@
 # Joint AC full-profile inversion
 
+Start with the [Sanya analysis guide](sanya/README.md) for JSON recipes, calibrated range geometry and near-perpendicular fitting.
+
 The joint spline inversion is a new calculation; gated-fit maps are not its results.
 It consumes the immutable screened, quiet-background-subtracted complex decoded
 products, with their actual native/adaptive gate edges and complete-cycle masks.

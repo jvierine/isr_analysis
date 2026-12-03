@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "radar_hz": 430200000,
+  "brownian": null,
+  "operation": {
+    "type": "ac_decode",
+    "input": "ac-input",
+    "threads": 4,
+    "raw_delay_us": 0.0,
+    "top_km": 1000
+  }
+}

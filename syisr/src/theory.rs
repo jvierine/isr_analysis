@@ -32,6 +32,7 @@ pub struct Theory {
     pub heavy_ion_fractions: [f64; 4],
     pub electron_magnetized: bool,
     pub include_electron_fluctuations: bool,
+    kinetic: Option<std::sync::Arc<crate::sanya::kinetic::Beam>>,
     near_perpendicular: Option<(f64, f64)>,
     /// Magnetized electron response table; shared between Theory copies.
     eg: std::sync::Arc<Vec<Vec<C>>>,
@@ -158,6 +159,7 @@ impl Theory {
             heavy_ion_fractions: [1., 0., 0., 0.],
             electron_magnetized: true,
             include_electron_fluctuations: true,
+            kinetic: None,
             near_perpendicular: Some((nu, width)),
             eg: std::sync::Arc::new(vec![]),
             temps: vec![],
@@ -207,6 +209,56 @@ impl Theory {
     /// wavenumber k [rad/m] (bistatic scattering); velocity is then the
     /// component along k-hat.
     pub fn at_field_with_k(b: f64, alpha: f64, k: f64, df: f64) -> Result<Self> {
+        Self::with_model(b, alpha, k, df, crate::sanya::config::configured_model()?)
+    }
+    pub fn with_model(
+        b: f64,
+        alpha: f64,
+        k: f64,
+        df: f64,
+        model: Option<crate::sanya::config::Brownian>,
+    ) -> Result<Self> {
+        ensure!(
+            b.is_finite()
+                && b > 0.
+                && (0.0..=90.).contains(&alpha)
+                && k.is_finite()
+                && k > 0.
+                && df > 0.
+                && df <= 25000.,
+            "invalid field, aspect, Bragg vector or frequency grid"
+        );
+        if let Some(m) = model.filter(|_| alpha < 4.) {
+            m.validate()?;
+            let n = (50000. / df).round() as i32;
+            let mut t = if alpha > 3. {
+                Self::with_model(b, alpha, k, df, None)?
+            } else {
+                Self {
+                    f: (-n..=n).map(|j| j as f64 * df).collect(),
+                    k,
+                    b: b * 1e-9,
+                    alpha,
+                    h_temperature_ratio: 1.,
+                    heavy_ion_fractions: [1., 0., 0., 0.],
+                    electron_magnetized: true,
+                    include_electron_fluctuations: true,
+                    near_perpendicular: None,
+                    kinetic: None,
+                    eg: Default::default(),
+                    temps: vec![],
+                    cache_step_hz: 1.,
+                    cache_half: 0,
+                }
+            };
+            t.kinetic = Some(std::sync::Arc::new(crate::sanya::kinetic::Beam::new(
+                m,
+                k,
+                b * 1e-9,
+                alpha,
+            )));
+            return Ok(t);
+        }
         ensure!(alpha > 3., "collisionless electron response is not validated within 3 degrees of perpendicular B (aspect={alpha})");
         ensure!(k.is_finite() && k > 0., "invalid Bragg wavenumber");
         let temps: Vec<_> = (0..=200)
@@ -252,6 +304,7 @@ impl Theory {
             heavy_ion_fractions: [1., 0., 0., 0.],
             electron_magnetized: true,
             include_electron_fluctuations: true,
+            kinetic: None,
             near_perpendicular: None,
             eg: std::sync::Arc::new(eg),
             temps,
@@ -290,6 +343,40 @@ impl Theory {
         he_other: f64,
         ne: f64,
     ) -> (Vec<f64>, f64) {
+        if let Some(beam) = &self.kinetic {
+            let mut raw = beam.spectrum(
+                &self.f,
+                ti,
+                te,
+                velocity,
+                h,
+                he_other,
+                ne,
+                self.heavy_ion_fractions,
+                self.h_temperature_ratio,
+                self.include_electron_fluctuations,
+            );
+            if self.alpha > 3. {
+                // Smoothly join absolute spectra through the overlap interval.
+                let x = self.alpha - 3.;
+                let w = x * x * (3. - 2. * x);
+                let mut outer = self.clone();
+                outer.kinetic = None;
+                let (other, mass) = outer.spectrum_with_mass(ti, te, velocity, h, he_other, ne);
+                for (s, o) in raw.iter_mut().zip(other) {
+                    *s = (1. - w) * *s + w * mass * o;
+                }
+            }
+            let mass = raw
+                .windows(2)
+                .zip(self.f.windows(2))
+                .map(|(s, f)| (s[0] + s[1]) * (f[1] - f[0]) * 0.5)
+                .sum::<f64>();
+            for s in &mut raw {
+                *s /= mass;
+            }
+            return (raw, mass);
+        }
         if self.electron_magnetized
             && (self.near_perpendicular.is_some()
                 || std::env::var_os("SYISR_EXACT_MAGNETIZED_RESPONSE").is_some())
@@ -386,6 +473,48 @@ impl Theory {
         range: f64,
         hweight: f64,
     ) -> Vec<Vec<f64>> {
+        if self.kinetic.is_some() {
+            // Differentiate the same bin-integrated, beam-averaged spectrum
+            // used by the residual, in the inversion's six local coordinates.
+            let p = [ne.ln(), ti.ln(), te.ln(), velocity / 1000., h, he_other];
+            let eval = |x: [f64; 6]| {
+                let density = x[0].exp();
+                let (s, m) = self.spectrum_with_mass(
+                    x[1].exp(),
+                    x[2].exp(),
+                    1000. * x[3],
+                    x[4],
+                    x[5],
+                    density,
+                );
+                s.into_iter()
+                    .map(|v| v * m * density / (gain * range * range))
+                    .collect::<Vec<_>>()
+            };
+            let mut out = vec![eval(p)];
+            for i in 0..6 {
+                if i >= 4 && hweight == 0. {
+                    out.push(vec![0.; self.f.len()]);
+                    continue;
+                }
+                let (mut lo, mut hi) = (p, p);
+                lo[i] -= 1e-4;
+                hi[i] += 1e-4;
+                if i >= 4 {
+                    lo[i] = lo[i].max(0.);
+                    hi[i] = hi[i].min(1.);
+                }
+                let scale = if i >= 4 { hweight } else { 1. };
+                out.push(
+                    eval(hi)
+                        .iter()
+                        .zip(eval(lo))
+                        .map(|(a, b)| (a - b) * scale / (hi[i] - lo[i]))
+                        .collect(),
+                );
+            }
+            return out;
+        }
         if self.electron_magnetized
             && (self.near_perpendicular.is_some()
                 || std::env::var_os("SYISR_EXACT_MAGNETIZED_RESPONSE").is_some())
@@ -473,6 +602,9 @@ impl Theory {
         range: f64,
         hweight: f64,
     ) -> Vec<Vec<f64>> {
+        if self.kinetic.is_some() {
+            return self.physical_channels_ad(ti, te, velocity, h, 0., ne, gain, range, hweight);
+        }
         let mut out = vec![vec![0.; self.f.len()]; 7];
         let alpha = ne * E * E / (EPS * KB * self.k * self.k);
         let scale = ne / (gain * range * range);
