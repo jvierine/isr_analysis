@@ -224,7 +224,8 @@ fn main() -> Result<()> {
         let mut pc = Panel::new(Rect::new(20., y0, 130., img_h), ax);
         pc.push(Layer::Pcolormesh(Field::new(xe, ye, cells, scale)?));
         f.panels.push(pc);
-        f.labels.push(Label::new(format!(r"${})\;\text{{{}}}$", letters[i % 6], c.label), 6., y0 - 4.));
+        f.labels.push(Label::new(format!(r"${})$", letters[i % 6]), 6., y0 - 4.));
+        f.labels.push(Label::new(format!(r"$\text{{{}}}$", c.label), 85., y0 - 4.));
     }
     let mut bar = Colorbar::new(
         Rect::new(154., 108., 2.5, img_h),
