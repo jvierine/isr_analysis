@@ -12,10 +12,10 @@ root=${1:?run root}
 src="$root/calibrated-source/syisr/lhw_ac"
 out="$root/individual-satellite-calibrated"
 mkdir -p "$out/qa"
-export PATH="$SLURM_BIN:$root/bin:$HOME/texlive/bin/x86_64-linux:$HOME/.cargo/bin:$CONDA_ROOT/bin:$PATH"
+export PATH="${SLURM_BIN:-/usr/bin}:$root/bin:$HOME/texlive/bin/x86_64-linux:$HOME/.cargo/bin:${CONDA_ROOT:-/opt/conda}/bin:$PATH"
 export LC_ALL=C LANG=C OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=2
 export SOURCE_GIT_COMMIT=$(cat "$root/calibrated-source-commit.txt")
-export HDF5_DIR=$CONDA_ROOT RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$CONDA_ROOT/lib"
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda} RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,${CONDA_ROOT:-/opt/conda}/lib"
 cd "$src"
 conda run -n base python prepare_beam_movies.py "$root/spectra.h5" "$out" --satellite-calibration "$root/satellite-calibration/calibration.h5"
 conda run -n base python verify_beam_movies.py "$root/spectra.h5" "$out"

@@ -52,7 +52,7 @@ background cancellation, and beam-dependent native/adaptive gate geometry.
 
 Run one nominal pilot with `syisr_joint INPUT_ROOT JOB_ID 0 OUTPUT_ROOT`.
 Validate convergence before the MPI campaign. Production draws must be at least
-32; 48 are intended. Compute is detached on analysis-host with at most 48 worker cores.
+32; 48 are intended. Compute is detached on the analysis host with at most 48 worker cores.
 
 ## Initialization, performance and response audit (2026-11-17)
 

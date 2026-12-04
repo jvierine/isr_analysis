@@ -1,3 +1,4 @@
+import os
 import numpy as n
 import matplotlib.pyplot as plt
 import outlier_lpi as olpi
@@ -8,7 +9,7 @@ import fit_lpi as flpi
 # metadata/antenna_control_metadata,  metadata/id_metadata, 
 # metadata/powermeter
 #
-datadir="$ECLIPSE_DATA_ROOT/usrp-rx0-r_20240407T100000_20240409T110000/"
+datadir=os.environ.get("ECLIPSE_DATA_ROOT","/data/eclipse2024")+"/usrp-rx0-r_20240407T100000_20240409T110000/"
 # 30 us range gating, matched bit length
 rg=30
 ch="misa-l"

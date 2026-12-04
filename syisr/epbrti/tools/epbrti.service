@@ -3,11 +3,13 @@ Description=EPB RTI persistent editor
 After=network-online.target remote-fs.target
 RequiresMountsFor=/srv/epbrti
 [Service]
-User=j
-WorkingDirectory=$HOME/src/epbrti
+# Placeholders: replace the service user, checkout, data path and public origin on deployment.
+User=epbrti
+WorkingDirectory=/opt/epbrti
 Environment=EPBRTI_DATA=/srv/epbrti
-Environment=EPBRTI_WEB=$HOME/src/epbrti/web
-ExecStart=$HOME/src/epbrti/target/release/epbrti-server
+Environment=EPBRTI_WEB=/opt/epbrti/web
+Environment=EPBRTI_PUBLIC_ORIGIN=https://example.org
+ExecStart=/opt/epbrti/target/release/epbrti-server
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

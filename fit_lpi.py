@@ -867,7 +867,7 @@ if __name__ == "__main__":
     #           "$ISR_DATA_ROOT/2023-09-20/usrp-rx0-r_20230920T202127_20230921T040637/"]
 #    dirnames=["$ECLIPSE_DATA_ROOT/usrp-rx0-r_20240407T100000_20240409T110000"]
 
-    dirnames=["$ISR_DATA_ROOT/2021-12-01/usrp-rx0-r_20211201T230000_20211202T160100"]
+    dirnames=[os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2021-12-01/usrp-rx0-r_20211201T230000_20211202T160100"]
     
     for d in dirnames:
         try:

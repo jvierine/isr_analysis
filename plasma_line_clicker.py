@@ -1,3 +1,4 @@
+import os
 import numpy as n
 import glob
 import h5py
@@ -49,7 +50,7 @@ def click_spec(misa_t,misa_s,freqs,dirname,calname="cal.h5"):
     plt.show()
 
 
-dirname=sys.argv[1]#"$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/"
+dirname=sys.argv[1]#os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/"
 plmd=DigitalMetadataReader("%s/metadata/integrated_plasma_line_metadata_hires/"%(dirname))
 b=plmd.get_bounds()
 

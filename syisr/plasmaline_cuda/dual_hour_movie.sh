@@ -3,9 +3,9 @@
 set -euo pipefail
 shard="${1:-0}"
 shards="${2:-3}"
-root=$OUTPUT_ROOT/plasmaline-20261125/dual-channel-hour
-src=$HOME/src/plasmaline-cuda-20261125/syisr/plasmaline_cuda
-export LD_LIBRARY_PATH="$CONDA_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+root=${OUTPUT_ROOT:?set OUTPUT_ROOT}/plasmaline-20261125/dual-channel-hour
+src=${ISR_ANALYSIS_ROOT:-$HOME/src/isr_analysis}/syisr/plasmaline_cuda
+export LD_LIBRARY_PATH="${CONDA_ROOT:-/opt/conda}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PATH="$HOME/texlive/bin/x86_64-linux:$PATH"
 mkdir -p "$root/movie/frames"
 for index in $(seq 0 59); do
@@ -32,5 +32,5 @@ done
 if test "$shard" -ne 0; then exit 0; fi
 while test "$(find "$root/movie/frames" -maxdepth 1 -name 'frame-*.png' | wc -l)" -lt 60; do sleep 5; done
 "$src/rust_extract/target/release/dual_manifest" "$root"
-$FFMPEG_DIR/ffmpeg -hide_banner -loglevel warning -y -framerate 4 -i "$root/movie/frames/frame-%05d.png" -vf fps=24 -c:v libx264 -threads 4 -preset fast -crf 16 -pix_fmt yuv420p -movflags +faststart "$root/movie/plasmaline-20261125-0000-0100-dual-channel.mp4"
+${FFMPEG_DIR:-/usr/bin}/ffmpeg -hide_banner -loglevel warning -y -framerate 4 -i "$root/movie/frames/frame-%05d.png" -vf fps=24 -c:v libx264 -threads 4 -preset fast -crf 16 -pix_fmt yuv420p -movflags +faststart "$root/movie/plasmaline-20261125-0000-0100-dual-channel.mp4"
 echo 'MOVIE COMPLETE: 60 consecutive one-minute dual-channel integrations'

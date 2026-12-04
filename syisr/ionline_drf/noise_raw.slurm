@@ -15,7 +15,7 @@ tail=${3:?tail samples}
 shift 3
 export PATH=$HOME/.cargo/bin:$PATH
 export LC_ALL=C LANG=C RAYON_NUM_THREADS=16
-export HDF5_DIR=$CONDA_ROOT
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda}
 export RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$HDF5_DIR/lib"
 src=${SLURM_SUBMIT_DIR:?submit from the crate directory}
 mkdir -p "$out/logs" "$out/bin"

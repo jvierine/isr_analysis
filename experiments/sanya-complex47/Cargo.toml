@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-rmsis = { path = "$HOME/src/rmsis" }
+rmsis = { path = "../../../rmsis" }
 anyhow = "1"
 num-complex = "0.4"
 errorfunctions = "0.2"

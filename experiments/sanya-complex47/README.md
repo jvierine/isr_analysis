@@ -103,7 +103,7 @@ physics has been replaced.
 Both original and smoothed full profiles completed on the 25 m slant-range
 grid: 35,354 ranges by 23,600 frequency bins. Each has 106,515 retained
 enhanced modes and no retained growing modes. Authoritative HDF5 paths and
-SHA-256 hashes are in `provenance.json`; these bulk files remain on analysis-host.
+SHA-256 hashes are in `provenance.json`; these bulk files remain on the analysis host.
 
 Theory: Longley et al. (2021), https://doi.org/10.1029/2020JA028734.
 Collision limitation: Milla and Kudeki (2011),

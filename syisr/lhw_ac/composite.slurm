@@ -12,10 +12,10 @@ root=${1:?run root}
 src="$root/composite-source/syisr/lhw_ac"
 out="$root/composite"
 mkdir -p "$out/qa"
-export PATH="$root/bin:$HOME/texlive/bin/x86_64-linux:$HOME/.cargo/bin:$CONDA_ROOT/bin:$PATH"
+export PATH="$root/bin:$HOME/texlive/bin/x86_64-linux:$HOME/.cargo/bin:${CONDA_ROOT:-/opt/conda}/bin:$PATH"
 export LC_ALL=C LANG=C OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=2
 export SOURCE_GIT_COMMIT=$(cat "$root/composite-source-commit.txt")
-export HDF5_DIR=$CONDA_ROOT RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$CONDA_ROOT/lib"
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda} RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,${CONDA_ROOT:-/opt/conda}/lib"
 cd "$src"
 conda run -n base python -m unittest test_reduction
 conda run -n base python compose_sectors.py "$root/spectra.h5" "$out/sectors.h5"

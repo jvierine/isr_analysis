@@ -1,63 +1,18 @@
-% Appendix: Accessing the Server and Running the ISR Analysis Pipeline
+% Appendix: Running the ISR Analysis Pipeline
 % Include in your main document with:  \appendix  \input{appendix_analysis_guide}
 
-\section{Accessing the Analysis Server and Running the ISR Pipeline}
+\section{Running the ISR Analysis Pipeline}
 \label{app:analysis_guide}
 
-This appendix describes how to obtain an account on the analysis server,
-access a remote desktop session, retrieve the analysis code, set up the
-Python environment, and run the Millstone Hill ISR plasma-parameter pipeline.
-
-%-------------------------------------------------------------------
-\subsection{Getting an Account on analysis-server}
-
-The analysis is performed on \texttt{<analysis-server>}, a Linux server at
-UiT -- The Arctic University of Norway.
-Contact the group supervisor to have an account created.
-You will receive a username and an initial password.
-Change the password after first login:
-\begin{verbatim}
-ssh <username>@<analysis-server>
-passwd
-\end{verbatim}
-
-%-------------------------------------------------------------------
-\subsection{Remote Desktop Access}
-
-A graphical desktop (XFCE4) is available via VNC.
-Each user's VNC port is determined by their Unix user ID:
-\begin{equation}
-  \text{port} = \text{UID} + 50000
-\end{equation}
-Ask the system administrator for your UID, or read it yourself after
-logging in with \texttt{id -u}.
-
-\subsubsection*{Starting the desktop}
-
-Log in over SSH and run the \texttt{remotedesktop} command (defined
-system-wide in \texttt{/etc/profile.d/remotedesktop.sh}):
-\begin{verbatim}
-ssh <username>@<analysis-server>
-remotedesktop
-\end{verbatim}
-This starts an Xtightvnc session with XFCE4 on your personal port.
-To reconnect after a reboot, simply run \texttt{remotedesktop} again.
-
-\subsubsection*{Connecting from your laptop}
-
-Forward the VNC port over SSH so the connection is encrypted:
-\begin{verbatim}
-ssh -L 5901:localhost:<your-vnc-port> <username>@<analysis-server>
-\end{verbatim}
-Then open any VNC client (e.g.\ Remmina, TigerVNC, RealVNC) and connect
-to \texttt{localhost:5901}.
-The desktop appears without requiring a VNC password.
+This appendix describes how to retrieve the analysis code, set up the
+Python environment, and run the Millstone Hill ISR plasma-parameter pipeline
+on a Linux analysis machine.
 
 %-------------------------------------------------------------------
 \subsection{Getting the Analysis Code}
 
 The pipeline lives in a Git repository.
-Clone it into your home directory on analysis-server:
+Clone it into your home directory on the analysis machine:
 \begin{verbatim}
 cd ~
 git clone https://github.com/jvierine/isr_analysis.git src/isr_analysis
@@ -78,8 +33,7 @@ Run it once per machine:
 cd ~/src/isr_analysis
 bash setup_env.sh
 \end{verbatim}
-The script requires \texttt{libfftw3-dev} to build \texttt{pyfftw}
-(already installed on analysis-server).
+The script requires \texttt{libfftw3-dev} to build \texttt{pyfftw}.
 It installs:
 \begin{itemize}
   \item \texttt{pyfftw} -- fast FFT via FFTW3
@@ -92,9 +46,11 @@ and inherits \texttt{h5py}, \texttt{scipy}, \texttt{numpy}, and
 %-------------------------------------------------------------------
 \subsection{Raw Data Layout}
 
-Each experiment directory contains the raw DigitalRF data and radar metadata:
+Each experiment directory contains the raw DigitalRF data and radar metadata.
+\texttt{\$\{MILLSTONE\_ROOT\}} denotes the local data root; environment
+variables in \texttt{data\_dir} and \texttt{output\_dir} are expanded:
 \begin{verbatim}
-$MILLSTONE_ROOT/isr/<date>/
+${MILLSTONE_ROOT}/isr/<date>/
   usrp-rx0-r_<start>_<end>/
     rf_data/
       zenith-l/        # receive channel (1 MHz, complex64)
@@ -128,9 +84,9 @@ Create a copy and edit it for a new experiment.
 \begin{verbatim}
 {
   "experiment": "millstone_2023-09-05",
-  "data_dir":   "$MILLSTONE_ROOT/isr/2023-09-05/
+  "data_dir":   "${MILLSTONE_ROOT}/isr/2023-09-05/
                   usrp-rx0-r_20230905T214448_20230906T040054",
-  "output_dir": "$MILLSTONE_ROOT/results/2023-09-05",
+  "output_dir": "${MILLSTONE_ROOT}/results/2023-09-05",
   "max_time_s": 600,
 
   "steps": {

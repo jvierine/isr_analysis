@@ -1,7 +1,7 @@
 # May 2024 storm on the SYISR cluster
 
-User-authorized host: `ssh <analysis-cluster>` (`login-host`).
-Source checkout: `$HOME/src/isr_analysis`, main branch only.
+Host: the SYISR analysis cluster (access details are kept in private notes).
+Source checkout: `~/src/isr_analysis`, main branch only.
 Initial campaign: `$DATA_ROOT/L0/2024/20240510`, `20240511`, `20240512`.
 These contain approximately179GB. Outputs belong under
 `$OUTPUT_ROOT/syisr-storm-lp480-20240510-12-20261120`.
@@ -31,8 +31,8 @@ coordinate, not storm composition truth. Gain is empirical, not absolute.
 
 Use Slurm from `$SLURM_BIN`, partition `node`.
 At inspection node01was idle with128physical cores and257000MB RAM; node02had
-another user's16-core job. Use node01for this campaign; the node03pin in the
-home instructions applies to the separate YAMI3simulation.
+another user's16-core job. Use node01for this campaign; node03 is reserved for a
+separate simulation.
 `lp480_slurm.sh` requests64tasks x2cores,180GB, stages indexing/screening,
 quiet-reference subtraction, compact products, L2 calibration and temporal
 shared-composition fitting. Slurm supplies process rank; no OpenMPI runtime
@@ -649,7 +649,7 @@ Native24LP tests and day-boundary regression test passed before submission.
 ## Compute-node rendering recovery,23November2026
 
 6340 completed all47 measured1May numerical windows, but validation export
-failed. Despite both reportingglibc2.17, login-host libc exports a backported
+failed. Despite both reportingglibc2.17, the login host's libc exports a backported
 GLIBC_2.18 __cxa_thread_atexit_impl symbol absent on node01/node02. The login
 preflight's weak versioned reference prevented plotting binaries from loading
 on compute nodes. Code2b71afd now builds plots exclusively in a fresh
@@ -698,7 +698,7 @@ sequential daily fits and required exports. Missing late-July observations
 must yield fresh August initialization, not a prior across the gap.
 
 Official IRI sources/data and compiled Linux driver are installed at
-$HOME/src/iri-lp480-reference/iri-offline. For subsequent campaigns set
+~/src/iri-lp480-reference/iri-offline. For subsequent campaigns set
 SYISR_IRI_DIRECTORY to this directory in the Slurm environment before running
 lp480_next_calendar.sh. The launcher generates its own date-matched HDF5
 references with base conda Python and the official Fortran model. Reference

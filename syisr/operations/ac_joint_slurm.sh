@@ -19,7 +19,7 @@ boot=${3:?bootstrap draws (0 or >= 32)}
 job=${4:-all}
 src=${SLURM_SUBMIT_DIR:?submit from the workspace directory}
 export PATH=$HOME/.cargo/bin:$PATH LC_ALL=C LANG=C
-export HDF5_DIR=${HDF5_DIR:-$CONDA_ROOT}
+export HDF5_DIR=${HDF5_DIR:-${CONDA_ROOT:-/opt/conda}}
 export RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$HDF5_DIR/lib"
 export RAYON_NUM_THREADS=2 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 SYISR_JOINT_PROGRESS=1
 mkdir -p "$out/logs" "$out/bin" "$out/joint-fits" "$out/joint-failures"

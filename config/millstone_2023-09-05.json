@@ -1,7 +1,7 @@
 {
   "experiment": "millstone_2023-09-05",
-  "data_dir": "$MILLSTONE_ROOT/isr/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054",
-  "output_dir": "$MILLSTONE_ROOT/results/2023-09-05",
+  "data_dir": "${MILLSTONE_ROOT}/isr/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054",
+  "output_dir": "${MILLSTONE_ROOT}/results/2023-09-05",
   "max_time_s": 600,
 
   "steps": {

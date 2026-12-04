@@ -1,9 +1,10 @@
 """CPU-only raw-IPP selection and exact source ledgers; plotting/FFTs use Rust."""
+import os
 import pathlib,json
 import h5py,numpy as np
 from process import catalogue,layout,frames
-base=pathlib.Path('$OUTPUT_ROOT/plasmaline-20261125')
-raw=pathlib.Path('$DATA_ROOT/L0/2026/plasmaline/20261125')
+base=pathlib.Path(os.environ['OUTPUT_ROOT'],'plasmaline-20261125')
+raw=pathlib.Path(os.environ['DATA_ROOT'],'L0/2026/plasmaline/20261125')
 out=base/'rfi-diagnostics';out.mkdir(exist_ok=True)
 index=catalogue(raw,base/'catalogue.h5');ref=layout(index[0][1]);ref.pop('receiver_center_hz',None)
 reference={}

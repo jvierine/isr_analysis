@@ -9,7 +9,7 @@ python3 -m venv --system-site-packages "${VENV_DIR}"
 
 "${VENV_DIR}/bin/pip" install --upgrade pip
 
-# pyfftw needs libfftw3-dev (already installed on analysis-server)
+# pyfftw needs libfftw3-dev
 "${VENV_DIR}/bin/pip" install pyfftw
 
 # digital_rf: GNU Radio / DigitalRF reader/writer

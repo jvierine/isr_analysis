@@ -9,10 +9,10 @@
 #SBATCH --time=02:00:00
 set -euo pipefail
 root=${1:?run root}
-export PATH="$root/bin:$HOME/texlive/bin/x86_64-linux:$SLURM_BIN:$HOME/.cargo/bin:$CONDA_ROOT/bin:$PATH"
+export PATH="$root/bin:$HOME/texlive/bin/x86_64-linux:${SLURM_BIN:-/usr/bin}:$HOME/.cargo/bin:${CONDA_ROOT:-/opt/conda}/bin:$PATH"
 export PYTHONPATH="$root/media-python${PYTHONPATH:+:$PYTHONPATH}"
 export LC_ALL=C LANG=C OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=2
-export HDF5_DIR=$CONDA_ROOT RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$CONDA_ROOT/lib"
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda} RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,${CONDA_ROOT:-/opt/conda}/lib"
 mkdir -p "$root"/{movies/qa,logs,bin}
 if [[ -f $root/FAILED_RENDER ]]; then mv "$root/FAILED_RENDER" "$root/logs/failed-render-before-$SLURM_JOB_ID.txt"; fi
 trap 'date -u >"$root/FAILED_RENDER"' ERR

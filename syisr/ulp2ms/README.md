@@ -153,7 +153,7 @@ cargo test --release --offline --bin residual-covariance
 ```
 
 The local audit root is
-`$HOME/ruisdap/local/syisr-residual-covariance-20251218`.
+`$LOCAL_RESULTS/syisr-residual-covariance-20251218`.
 `audit.h5` stores signed residuals, variance ratios, covariance kernels and
 held-out scores; JSON files summarize diagnostics. Rust/rustplotlib figures
 show covariance before/after subtraction and reference/campaign-mean
@@ -286,7 +286,7 @@ Chapman-only trials are retained locally as separate products.
 `plot-bottomside baseline.h5 trial1.h5 trial2.h5 trial3.h5 output-prefix`
 reconstructs the exact analytic/Hermite density, displays assumed parts as
 dashed curves, and reports top-side sensitivity. HDF5 trials remain under
-`$HOME/ruisdap/local/syisr-bottomside-20251218/`. Tests check Chapman
+`$LOCAL_RESULTS/syisr-bottomside-20251218/`. Tests check Chapman
 peak/slope, Hermite continuity and the full forward Jacobian. Formula reference:
 https://doi.org/10.1038/s41598-023-28034-z (Chapman representation, Eq. 1).
 
@@ -396,7 +396,7 @@ Resuming preserves unsuccessful products and initializes from their full
 profile. Each MPI rank records failures without aborting other ranks.
 
 The initial extension is retained under
-`$HOME/ruisdap/local/syisr-extended-profile-5000km-20251217-18/`.
+`$LOCAL_RESULTS/syisr-extended-profile-5000km-20251217-18/`.
 The final raw products are in `syisr-full-range-screened-20251217-18` and the
 correlated fits in `syisr-full-range-correlated-profile-20251217-18`, under
 the same local parent. Use `SYISR_COVARIANCE_ROOT` for the prepared per-window
@@ -458,7 +458,7 @@ the smoothing rule is held fixed, not an identical continuous statistical prior.
 The reduced parameter count does not by itself establish improved accuracy.
 
 Local products are under
-`$HOME/ruisdap/local/syisr-nonuniform-profile-20251218/` and remain
+`$LOCAL_RESULTS/syisr-nonuniform-profile-20251218/` and remain
 outside Git. The original uniform-grid campaign is preserved separately.
 
 ```sh

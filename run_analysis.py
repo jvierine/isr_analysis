@@ -115,8 +115,10 @@ def main():
         sys.exit(1)
 
     config = load_config(sys.argv[1])
-    datadir = config["data_dir"]
+    datadir = os.path.expandvars(config["data_dir"])
     output_base = config.get("output_dir", None)
+    if output_base is not None:
+        output_base = os.path.expandvars(output_base)
     max_time_s = config.get("max_time_s", None)
     radar_freq_hz = config.get("radar_freq_hz", 440.2e6)
     table_dir = config.get("table_dir", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))

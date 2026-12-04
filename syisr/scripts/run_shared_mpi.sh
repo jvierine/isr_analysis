@@ -5,7 +5,7 @@ old=${2:?independent-run-root-containing-shapes-and-nominal}
 input=${3:?native-input-root}
 cd "$b/code"
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$b/code/syisr/target}
-CARGO_BUILD_JOBS=8 $HOME/.cargo/bin/cargo build --offline --release --manifest-path syisr/Cargo.toml --bin syisr_shared --bin syisr_shared_seed --bin syisr_shared_review > "$b/logs/build.log" 2>&1
+CARGO_BUILD_JOBS=8 cargo build --offline --release --manifest-path syisr/Cargo.toml --bin syisr_shared --bin syisr_shared_seed --bin syisr_shared_review > "$b/logs/build.log" 2>&1
 for n in syisr_shared syisr_shared_seed syisr_shared_review;do cp "$CARGO_TARGET_DIR/release/$n" "$b/bin/$n";done
 export SYISR_H_MODEL=iri_sigmoid SYISR_H_SHAPE_ROOT="$old/shapes" SYISR_MAX_ALTITUDE_KM=1300 SYISR_FUSED_JOINT=1
 export SYISR_AUTODIFF_JOINT=1 SYISR_DATA_STABILITY_STOP=1

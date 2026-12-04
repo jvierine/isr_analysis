@@ -18,7 +18,7 @@ bash setup_env.sh
 
 # 3. Edit or create a config file under config/
 cp config/millstone_2023-09-05.json config/my_experiment.json
-# ... edit data_dir, output_dir, radar_freq_hz, etc.
+# ... edit data_dir, output_dir, radar_freq_hz, etc. (${VAR} environment references are expanded)
 
 # 4. Run (replace 24 with your core count)
 mpirun -np 24 ~/venv/isr_analysis/bin/python3 \
@@ -162,7 +162,7 @@ For example, to plot the LPI fit results from the 2023-09-05 run:
 
 ```bash
 python3 plot_pp.py \
-    $MILLSTONE_ROOT/results/2023-09-05/lpi_60/zenith-l \
+    ${MILLSTONE_ROOT}/results/2023-09-05/lpi_60/zenith-l \
     zenith-l
 ```
 

@@ -14,9 +14,9 @@
 set -euo pipefail
 code=${1:?code checkout}; root=${2:?run directory}; shift 2
 (( $# > 0 )) || { echo 'Specify raw day directories'; exit 1; }
-export PATH=$SLURM_BIN:$HOME/.cargo/bin:$PATH
+export PATH=${SLURM_BIN:-/usr/bin}:$HOME/.cargo/bin:$PATH
 export LC_ALL=C LANG=C OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-export HDF5_DIR=${HDF5_DIR:-$CONDA_ROOT}
+export HDF5_DIR=${HDF5_DIR:-${CONDA_ROOT:-/opt/conda}}
 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-rpath,$HDF5_DIR/lib"
 export RANKS=${SLURM_NTASKS:?} RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:?}
 export SYISR_TOPSIDE_TEMPERATURE_SLOPE=1 SYISR_MULTISTART=1
@@ -76,7 +76,7 @@ if [[ ! -f $root/input/calibration.h5 ]]; then
  l2=()
  for dir in "$@"; do
   day=${dir##*/}
-  f=$DATA_ROOT/L2/SYISR_results/h5/L2/2024/OSAYA_TISR01_IFIT_L2_DAY_${day}000000_V01.00_A_LP_30sec.h5
+  f=${DATA_ROOT:?set DATA_ROOT}/L2/SYISR_results/h5/L2/2024/OSAYA_TISR01_IFIT_L2_DAY_${day}000000_V01.00_A_LP_30sec.h5
   test -f "$f"; l2+=("$f")
  done
  "$bin" import-l2 "$root/input" "${l2[@]}" >"$root/logs/l2-reference.log" 2>&1

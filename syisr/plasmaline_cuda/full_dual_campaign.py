@@ -1,10 +1,11 @@
 """Restartable full archive, with separate receiver estimators and first-hour reuse."""
+import os
 import argparse,pathlib,subprocess,sys,math,time
 import h5py
 p=argparse.ArgumentParser();p.add_argument('--device',type=int,required=True);p.add_argument('--shard',type=int,required=True);p.add_argument('--shards',type=int,default=3);a=p.parse_args()
 here=pathlib.Path(__file__).resolve().parent
-raw=pathlib.Path('$DATA_ROOT/L0/2026/plasmaline/20261125')
-base=pathlib.Path('$OUTPUT_ROOT/plasmaline-20261125')
+raw=pathlib.Path(os.environ['DATA_ROOT'],'L0/2026/plasmaline/20261125')
+base=pathlib.Path(os.environ['OUTPUT_ROOT'],'plasmaline-20261125')
 root=base/'dual-channel-hour';root.mkdir(exist_ok=True)
 from process import layout
 with h5py.File(base/'catalogue.h5') as f:

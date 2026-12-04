@@ -21,8 +21,8 @@
 set -euo pipefail
 drf=${1:?drf root}; t0=${2:?start}; t1=${3:?end}; out=${4:?output root}
 window=${5:-300}; nboot=${6:-32}; table=${7:-m32-reference.bc}; integ=${8:-}
-export PATH=$SLURM_BIN:$HOME/.cargo/bin:$PATH
-export LC_ALL=C LANG=C RAYON_NUM_THREADS=1 HDF5_DIR=$CONDA_ROOT
+export PATH=${SLURM_BIN:-/usr/bin}:$HOME/.cargo/bin:$PATH
+export LC_ALL=C LANG=C RAYON_NUM_THREADS=1 HDF5_DIR=${CONDA_ROOT:-/opt/conda}
 export RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$HDF5_DIR/lib"
 export CARGO_TARGET_DIR=/tmp/syisr-ac-pp-$SLURM_JOB_ID
 src=${SLURM_SUBMIT_DIR:?submit from syisr/}

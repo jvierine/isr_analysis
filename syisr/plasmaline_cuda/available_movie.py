@@ -2,7 +2,7 @@
 import argparse,pathlib,os,shutil,subprocess,time
 import h5py,numpy as np
 p=argparse.ArgumentParser();p.add_argument('--plan',action='store_true');p.add_argument('--shard',type=int,default=0);p.add_argument('--shards',type=int,default=24);a=p.parse_args()
-root=pathlib.Path('$OUTPUT_ROOT/plasmaline-20261125/dual-channel-hour')
+root=pathlib.Path(os.environ['OUTPUT_ROOT'],'plasmaline-20261125/dual-channel-hour')
 out=root/'movie-so-far';out.mkdir(exist_ok=True);manifest=out/'manifest.h5'
 here=pathlib.Path(__file__).resolve().parent
 if a.plan:
@@ -44,5 +44,5 @@ for i in list(range(217,len(times)))+list(range(217)):
 if a.shard==0:
     while len(list(frames.glob('frame-*.png')))<len(times):time.sleep(5)
     # Transfer only the new tail; concatenate with the existing first 217 minutes locally.
-    subprocess.run(['$FFMPEG_DIR/ffmpeg','-hide_banner','-loglevel','warning','-y','-framerate','4','-start_number','217','-i',str(frames/'frame-%05d.png'),'-vf','fps=24','-frames:v',str((len(times)-217)*6),'-c:v','libx264','-threads','8','-preset','fast','-crf','18','-pix_fmt','yuv420p','-movflags','+faststart',str(out/'tail-after-0337.mp4')],check=True)
+    subprocess.run([os.environ.get('FFMPEG','ffmpeg'),'-hide_banner','-loglevel','warning','-y','-framerate','4','-start_number','217','-i',str(frames/'frame-%05d.png'),'-vf','fps=24','-frames:v',str((len(times)-217)*6),'-c:v','libx264','-threads','8','-preset','fast','-crf','18','-pix_fmt','yuv420p','-movflags','+faststart',str(out/'tail-after-0337.mp4')],check=True)
     print('TAIL MOVIE COMPLETE',len(times),'available minutes',flush=True)

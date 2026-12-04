@@ -9,7 +9,7 @@ rm -f "$output/DIAGNOSTIC_PLOTS_COMPLETE"
 "$renderer" "$run/input" "$run/final" "$output"
 if [[ ! -s $output/DIAGNOSTIC_PLOTS_COMPLETE ]]; then
  test -s "$output/DIAGNOSTIC_PLOTS_PARTIAL"
- $CONDA_ROOT/bin/conda run --no-capture-output -n base python - "$output/coverage.h5" "$run/logs/initial.log" <<'PY'
+ ${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python - "$output/coverage.h5" "$run/logs/initial.log" <<'PY'
 import json
 import sys
 

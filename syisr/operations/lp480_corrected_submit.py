@@ -32,7 +32,7 @@ def main(a):
         save(receipt,dict(state='submission_started',days=a.days,jobs=records,cores=a.cores))
         for day in a.days:
             root=a.campaign/'days'/day;(root/'logs').mkdir(parents=True,exist_ok=True)
-            cmd=['$SLURM_BIN/sbatch','--parsable','--partition=node',f'--nodelist={nodes}',f'--nodes={node_count}',f'--ntasks={a.cores//2}','--cpus-per-task=2','--mem=120G','--time=3-00:00:00',f'--job-name=sy-cov-{day[6:]}',f'--output={root}/logs/slurm-%j.log']
+            cmd=[os.path.join(os.environ.get('SLURM_BIN','/usr/bin'),'sbatch'),'--parsable','--partition=node',f'--nodelist={nodes}',f'--nodes={node_count}',f'--ntasks={a.cores//2}','--cpus-per-task=2','--mem=120G','--time=3-00:00:00',f'--job-name=sy-cov-{day[6:]}',f'--output={root}/logs/slurm-%j.log']
             if node_count==2:cmd.append('--ntasks-per-node=32')
             if dependency:cmd.append(f'--dependency=afterok:{dependency}')
             cmd += [str(a.code/'syisr/operations/lp480_corrected_daily_slurm.sh'),str(a.code),str(a.campaign),day,str(a.original),str(a.receiver),str(previous)]

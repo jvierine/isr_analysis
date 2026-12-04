@@ -168,7 +168,7 @@ lp_data[800]["fi0"]=n.min(lp_data[800]["freq_idx"])
 lp_data[800]["fi1"]=n.max(lp_data[800]["freq_idx"])+1
 
 
-def avg_range_doppler_spectra(dirname="$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/",
+def avg_range_doppler_spectra(dirname=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/",
                               save_png=True,
                               avg_dur=10,
                               step=10,
@@ -502,7 +502,7 @@ if __name__ == "__main__":
 #          "$ISR_DATA_ROOT/2021-12-21/usrp-rx0-r_20211221T125500_20211221T220000/"]
 
 
-    dirs=["$ECLIPSE_DATA_ROOT/usrp-rx0-r_20240407T100000_20240409T110000/"]
+    dirs=[os.environ.get("ECLIPSE_DATA_ROOT","/data/eclipse2024")+"/usrp-rx0-r_20240407T100000_20240409T110000/"]
     
     for d in dirs:
         try:

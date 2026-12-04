@@ -230,7 +230,7 @@ def fit_gaussian(meas,dop_amb,dop_hz,hgt,fit_idx,plot=True,frad=440.2e6):
     return(xhat)
 
 
-def fit_spectra(dirname="$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/",
+def fit_spectra(dirname=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/",
                 channel="zenith-l",
                 postfix="_800_outlier",
                 reanalyze=False,
@@ -591,7 +591,7 @@ def fit_spectra(dirname="$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_20230905T214448_20
 #       "$ISR_DATA_ROOT/2021-12-06/usrp-rx0-r_20211206T000000_20211206T132500/",
 #       "$ISR_DATA_ROOT/2021-12-21/usrp-rx0-r_20211221T125500_20211221T220000/"]
 if __name__ == "__main__":
-    dirs=["$ECLIPSE_DATA_ROOT/usrp-rx0-r_20240407T100000_20240409T110000"]
+    dirs=[os.environ.get("ECLIPSE_DATA_ROOT","/data/eclipse2024")+"/usrp-rx0-r_20240407T100000_20240409T110000"]
 
     for d in dirs:
         try:

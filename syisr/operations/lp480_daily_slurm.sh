@@ -3,9 +3,9 @@
 set -euo pipefail
 code=${1:?}; month=${2:?}; day=${3:?}; baseline=${4:?}; previous=${5:?}; raw=${6:?}
 root=$month/days/$day
-export PATH=$SLURM_BIN:$HOME/.cargo/bin:$PATH
+export PATH=${SLURM_BIN:-/usr/bin}:$HOME/.cargo/bin:$PATH
 export LC_ALL=C LANG=C OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-export HDF5_DIR=$CONDA_ROOT RUSTFLAGS=-C\ link-arg=-Wl,-rpath,$CONDA_ROOT/lib
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda} RUSTFLAGS=-C\ link-arg=-Wl,-rpath,${CONDA_ROOT:-/opt/conda}/lib
 export RANKS=${SLURM_NTASKS:?} RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:?}
 (( RANKS*RAYON_NUM_THREADS==64 )) || exit 2
 export SYISR_HEADER_UTC_OFFSET_S=28800 SYISR_ALLOW_PARTIAL_FINAL_FRAME=1 SYISR_QUARANTINE_CORRUPT_FRAMES=1
@@ -28,7 +28,7 @@ if [[ ! -f $month/BUILD_COMPLETE ]]; then
  date -u >"$month/BUILD_COMPLETE"
 fi
 cp "$month/bin/syisr_lp480" "$root/bin/"; bin=$root/bin/syisr_lp480
-py=($CONDA_ROOT/bin/conda run --no-capture-output -n base python)
+py=(${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python)
 stage=utc-index
 "${py[@]}" "$code/syisr/operations/lp480_month.py" stage "$month" --day "$day" --base "$baseline" --previous "$previous" --binary "$bin" --raw-root "$raw" >"$root/logs/index.log" 2>&1
 if [[ -f $root/NO_OBSERVATIONS ]]; then

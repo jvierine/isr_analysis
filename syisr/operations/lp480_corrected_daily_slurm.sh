@@ -3,9 +3,9 @@
 set -euo pipefail
 code=${1:?}; campaign=${2:?}; day=${3:?}; original=${4:?}; receiver=${5:?}; previous=${6:-none}
 root=$campaign/days/$day
-export PATH=$SLURM_BIN:$HOME/.cargo/bin:$HOME/texlive/bin/x86_64-linux:$PATH
+export PATH=${SLURM_BIN:-/usr/bin}:$HOME/.cargo/bin:$HOME/texlive/bin/x86_64-linux:$PATH
 export LC_ALL=C LANG=C OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-export HDF5_DIR=$CONDA_ROOT RUSTFLAGS=-C\ link-arg=-Wl,-rpath,$CONDA_ROOT/lib
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda} RUSTFLAGS=-C\ link-arg=-Wl,-rpath,${CONDA_ROOT:-/opt/conda}/lib
 export RANKS=${SLURM_NTASKS:?} RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:?}
 (( RANKS*RAYON_NUM_THREADS==64 || RANKS*RAYON_NUM_THREADS==100 || RANKS*RAYON_NUM_THREADS==128 ))
 export SYISR_LP480_TOP_KM=1800 SYISR_LP480_PROFILE_CURVATURE=1 SYISR_TOPSIDE_TEMPERATURE_SLOPE=1
@@ -39,7 +39,7 @@ fi
 cp "$campaign/bin/syisr_lp480" "$root/bin/";bin=$root/bin/syisr_lp480
 if [[ ! -f $root/COMPLETE ]]; then
 stage=validated-index
-supported_jobs=$($CONDA_ROOT/bin/conda run --no-capture-output -n base python - "$receiver/daily-index/$day.h5" "$root/decoded/index.h5" <<'PY'
+supported_jobs=$(${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python - "$receiver/daily-index/$day.h5" "$root/decoded/index.h5" <<'PY'
 import json
 import sys
 from collections import Counter
@@ -82,9 +82,9 @@ if (( supported_jobs == 0 )); then
 fi
 stage=temporal-boundary
 if [[ $previous != none ]]; then
- $CONDA_ROOT/bin/conda run --no-capture-output -n base python "$code/syisr/operations/lp480_day_context.py" "$root" "$previous"
+ ${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python "$code/syisr/operations/lp480_day_context.py" "$root" "$previous"
 else
- $CONDA_ROOT/bin/conda run --no-capture-output -n base python "$code/syisr/operations/lp480_day_context.py" "$root"
+ ${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python "$code/syisr/operations/lp480_day_context.py" "$root"
 fi
 source "$root/day-context.env"
 stage=pulse-covariance
@@ -120,7 +120,7 @@ fi
 
 stage=short-lag-time
 test -x "$campaign/bin/lp480_residual_time"
-beams=$($CONDA_ROOT/bin/conda run --no-capture-output -n base python -c 'import glob,h5py,json,sys; beams=set();
+beams=$(${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python -c 'import glob,h5py,json,sys; beams=set();
 for p in glob.glob(sys.argv[1]+"/*.h5"):
  with h5py.File(p) as f:w=json.loads(bytes(f["json_utf8"][:]))
  beams.update((round(b["azimuth_deg"],2),round(b["elevation_deg"],2)) for b in w["beams"])
@@ -128,7 +128,7 @@ for az,el in sorted(beams):print(az,el)' "$root/snapshot")
 test -n "$beams"
 while read -r az el; do
  key=$az-$el
- $CONDA_ROOT/bin/conda run --no-capture-output -n base python "$code/syisr/operations/lp480_export_short_lags.py" "$campaign" "$root/short-lag-$key.h5" "$day" --az "$az" --el "$el"
+ ${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python "$code/syisr/operations/lp480_export_short_lags.py" "$campaign" "$root/short-lag-$key.h5" "$day" --az "$az" --el "$el"
  "$campaign/bin/lp480_residual_time" "$root/short-lag-$key.h5" "$root/short-lag-time/$key" >"$root/logs/short-lag-$key.log" 2>&1
  test -s "$root/short-lag-time/$key/first10-residual-time.png"
 done <<<"$beams"

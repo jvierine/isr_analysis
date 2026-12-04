@@ -3,6 +3,7 @@
 The FIR is centred only to separate pulse-shape effects from the unresolved
 absolute time origin. Its measured/code-clutter delay is NOT a calibration.
 """
+import os
 from pathlib import Path
 import sys
 import h5py
@@ -13,7 +14,7 @@ from reduction import triangular_spectrum
 root = Path(sys.argv[1])
 codes = np.array([[1 if s=='+' else -1 for s in line.strip()] for line in
                   (root/'source/syisr/m32-reference.bc').read_text().splitlines() if line.strip()])
-filt = loadmat('$SYISR_TOOL_ROOT/process_new/ht_0.05_new.mat')['ht'].ravel()
+filt = loadmat(os.path.join(os.environ['SYISR_TOOL_ROOT'],'process_new/ht_0.05_new.mat'))['ht'].ravel()
 filt /= filt.sum()
 ng = 267
 n = 1267

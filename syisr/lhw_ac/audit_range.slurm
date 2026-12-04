@@ -9,5 +9,5 @@
 #SBATCH --time=00:20:00
 set -euo pipefail
 root=${1:?run root}
-export PATH=$CONDA_ROOT/bin:$PATH LC_ALL=C LANG=C OPENBLAS_NUM_THREADS=1
+export PATH=${CONDA_ROOT:-/opt/conda}/bin:$PATH LC_ALL=C LANG=C OPENBLAS_NUM_THREADS=1
 conda run -n base python "$root/source/syisr/lhw_ac/audit_range_origin.py" "$root" "$root/range-origin-audit"
