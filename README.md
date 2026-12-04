@@ -192,3 +192,10 @@ The [SYISR 2 ms ion-line profile analysis](syisr/ulp2ms/) provides raw pulse
 screening, signed lag products, full range/lag covariance, and joint
 5000-km profile inversion with either knot composition or a global
 sigmoid-H/Gaussian-He model. Scientific products remain external HDF5 files.
+
+Rust libraries
+--------------
+
+The shared Rust implementation lives in [rust/](rust/README.md): outlier-resistant
+lag-profile inversion, measured-waveform ambiguity functions, clutter mitigation,
+sample-variance weights, and SIMD/CUDA lag-product kernels.
