@@ -1,9 +1,10 @@
 """Register L2 clocks to the raw L1 LP pulse clock, without fitting a time shift."""
+import os
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
 import re,h5py,numpy as np,sys
-out=Path(sys.argv[1]);lp=Path('$DATA_ROOT/L1/matdata/20260301_SY/LP/beam_358.0_90.0/LP')
-source='$DATA_ROOT/L2/SYISR_results/h5/L2/2026/OSAYA_TISR01_IFIT_L2_DAY_20260301000000_V01.00_N_LP_15sec.h5'
+out=Path(sys.argv[1]);lp=Path(os.environ['DATA_ROOT'],'L1/matdata/20260301_SY/LP/beam_358.0_90.0/LP')
+source=os.path.join(os.environ['DATA_ROOT'],'L2/SYISR_results/h5/L2/2026/OSAYA_TISR01_IFIT_L2_DAY_20260301000000_V01.00_N_LP_15sec.h5')
 files=[]
 for f in lp.glob('*.mat'):
  m=re.search(r'raw(\d{12})_',f.name)

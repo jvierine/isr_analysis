@@ -1,4 +1,4 @@
-//! Independent single-precision IRI Fortran reference, run on worker-cluster.
+//! Independent single-precision IRI Fortran reference, run on a separate host.
 use isr_ion::{composition::dy1985, topside::calion};
 #[test]
 fn matches_iri_reference_across_seasons_fluxes_and_latitudes() {

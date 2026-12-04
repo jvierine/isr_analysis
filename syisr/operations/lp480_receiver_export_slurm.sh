@@ -2,9 +2,9 @@
 # Receiver-only export/render after the raw audit; no plasma fit or job release.
 set -euo pipefail
 code=${1:?}; month=${2:?}; root=${3:?}; plotcrate=${4:?}
-export PATH=$SLURM_BIN:$HOME/.cargo/bin:$HOME/texlive/bin/x86_64-linux:$PATH
+export PATH=${SLURM_BIN:-/usr/bin}:$HOME/.cargo/bin:$HOME/texlive/bin/x86_64-linux:$PATH
 export LC_ALL=C LANG=C OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=2
-export HDF5_DIR=$CONDA_ROOT RUSTFLAGS=-C\ link-arg=-Wl,-rpath,$CONDA_ROOT/lib
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda} RUSTFLAGS=-C\ link-arg=-Wl,-rpath,${CONDA_ROOT:-/opt/conda}/lib
 export SYISR_LP480_TOP_KM=1800
 export SYISR_RECEIVER_PLOT_THREADS=16
 test -f "$root/COMPLETE";test -f "$month/USER_PAUSED_H_FITTING"
@@ -17,7 +17,7 @@ git rev-parse HEAD >"$root/export-code-commit.txt"
 CARGO_BUILD_JOBS=4 cargo build --release --locked --offline --manifest-path syisr/Cargo.toml --bin syisr_lp480 >"$root/logs/export-build.log" 2>&1
 CARGO_BUILD_JOBS=4 cargo test --release --locked --offline --manifest-path syisr/Cargo.toml --lib lp480 >"$root/logs/export-tests.log" 2>&1
 cp syisr/target/release/syisr_lp480 "$root/export-bin/"
-$CONDA_ROOT/bin/conda run --no-capture-output -n base python "$code/syisr/operations/lp480_receiver_check.py" reports "$month" "$root" "$root/export-bin/syisr_lp480" >"$root/logs/validated-inputs.log" 2>&1
+${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python "$code/syisr/operations/lp480_receiver_check.py" reports "$month" "$root" "$root/export-bin/syisr_lp480" >"$root/logs/validated-inputs.log" 2>&1
 fi
 git rev-parse HEAD >"$root/render-code-commit.txt"
 cp "$code/syisr/plots/src/bin/lp480_receiver_maps.rs" "$plotcrate/src/bin/"

@@ -1,14 +1,14 @@
 """Render intermediate nominal joint fits every30minutes; never label intervals complete."""
 import subprocess as sp,sys,time,os
 from pathlib import Path
-sys.path.insert(0,'$HOME/src/isr_analysis_syisr_native_v2_run/syisr/operations')
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 from remote_driver import SSH,pipe,log
-root=Path('$HOME/src/isr_analysis_syisr_native_v2_run')
-remote='$SCRATCH_ROOT/isr_analysis/syisr-ac-joint-v3-20261116/full-run'
+root=Path(__file__).resolve().parents[2]
+remote=os.environ['JOINT_ANALYSIS_ROOT']+'/full-run'
 cache=root/'joint-nominal-cache';cache.mkdir(exist_ok=True)
 (cache/'joint-nominal').mkdir(exist_ok=True)
 if not (cache/'fits').exists():(cache/'fits').symlink_to('joint-nominal',target_is_directory=True)
-sp.run(['$HOME/.cargo/bin/cargo','build','--release','--manifest-path',str(root/'syisr/plots/Cargo.toml'),'--bin','syisr-progress-plot','-j','2'],check=True)
+sp.run(['cargo','build','--release','--manifest-path',str(root/'syisr/plots/Cargo.toml'),'--bin','syisr-progress-plot','-j','2'],check=True)
 env=dict(os.environ,SYISR_NOMINAL_ONLY='1')
 while True:
  try:

@@ -13,4 +13,4 @@ cd "$root/satellite-calibration"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 export RAW_RUN_ROOT="$root"
 export SATELLITE_CANDIDATE_COUNT=${2:-30}
-$SLURM_BIN/srun --mpi=none --kill-on-bad-exit=1 --output=beam-%t.log bash -c '$CONDA_ROOT/bin/python satellite_voltage.py "$RAW_RUN_ROOT" --beam "$SLURM_PROCID" --count "$SATELLITE_CANDIDATE_COUNT"'
+${SLURM_BIN:-/usr/bin}/srun --mpi=none --kill-on-bad-exit=1 --output=beam-%t.log bash -c '${CONDA_ROOT:-/opt/conda}/bin/python satellite_voltage.py "$RAW_RUN_ROOT" --beam "$SLURM_PROCID" --count "$SATELLITE_CANDIDATE_COUNT"'

@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-b=$SCRATCH_ROOT/isr_analysis/syisr-ac-joint-v3-20261116
+b=${SCRATCH_ROOT:?set SCRATCH_ROOT}/isr_analysis/syisr-ac-joint-v3-20261116
 a="$b/performance-audit"
 bin="$a/syisr_joint_fused_fd"
 out="$b/nominal-sweep"
@@ -21,13 +21,13 @@ cleanup(){
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 mkdir -p "$out/joint-fits"
-ln -sfn $SCRATCH_ROOT/isr_analysis/syisr-ac-native-v2-20261116/run/campaign.h5 "$out/campaign.h5"
+ln -sfn ${SCRATCH_ROOT:?set SCRATCH_ROOT}/isr_analysis/syisr-ac-native-v2-20261116/run/campaign.h5 "$out/campaign.h5"
 ln -sfn joint-fits "$out/fits"
 export RAYON_NUM_THREADS=2 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 SYISR_FUSED_JOINT=1 SYISR_JOINT_PROGRESS=1
 export SYISR_JOINT_SEED_ROOT="$b/full-run/joint-nominal"
 unset SYISR_FAST_JOINT SYISR_JOINT_BENCH_FILE SYISR_JOINT_REFERENCE
 # A hard two-hour bound prevents an unattended suspended bootstrap campaign.
-timeout --signal=TERM --kill-after=30s 7200 mpirun -np 24 --map-by slot:PE=2 --bind-to core "$bin" $SCRATCH_ROOT/isr_analysis/syisr-ac-native-v2-20261116/run all 0 "$out" &
+timeout --signal=TERM --kill-after=30s 7200 mpirun -np 24 --map-by slot:PE=2 --bind-to core "$bin" ${SCRATCH_ROOT:?set SCRATCH_ROOT}/isr_analysis/syisr-ac-native-v2-20261116/run all 0 "$out" &
 child=$!
 echo NOMINAL_MPI_PID=$child
 wait "$child"

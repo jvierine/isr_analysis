@@ -1,17 +1,17 @@
-"""Detached Rust plotting on the laptop with TeX; no dependency on Mac."""
-import sys,subprocess as sp,time
+"""Detached Rust plotting on a TeX-capable controller host; no dependency on the interactive machine."""
+import os,sys,subprocess as sp,time
 from pathlib import Path
-sys.path.insert(0,'$HOME/src/isr_analysis_syisr_native_v2_run/syisr/operations')
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 from remote_driver import AV,SSH,pipe,log
-root=Path('$HOME/src/isr_analysis_syisr_native_v2_run')
-AV='$SCRATCH_ROOT/isr_analysis/syisr-ac-joint-v3-20261116'
+root=Path(__file__).resolve().parents[2]
+AV=os.environ['JOINT_ANALYSIS_ROOT']
 (root/'joint-plot-cache').mkdir(exist_ok=True)
-sp.run(['$HOME/.cargo/bin/cargo','build','--release','--manifest-path',str(root/'syisr/plots/Cargo.toml'),'--bin','syisr-progress-plot','-j','2'],check=True)
+sp.run(['cargo','build','--release','--manifest-path',str(root/'syisr/plots/Cargo.toml'),'--bin','syisr-progress-plot','-j','2'],check=True)
 cache=root/'joint-plot-cache';cache.mkdir(exist_ok=True)
 while True:
  try:
   pipe(SSH+[f'cd {AV}/full-run && tar chf - campaign.h5 fits'],['tar','xf','-','-C',str(cache)])
   sp.run([str(root/'syisr/plots/target/release/syisr-progress-plot'),str(cache),str(root/'joint-progress')],check=True)
-  log('Updated native/adaptive maps on work laptop')
+  log('Updated native/adaptive maps on controller host')
  except Exception as e:log(str(e))
  time.sleep(1800)

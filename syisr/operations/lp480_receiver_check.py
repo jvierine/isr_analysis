@@ -49,7 +49,7 @@ def main(a):
         template['jobs']=jobs;template['quarantined_segments']=quarantined;template['clock_repairs']=repairs
         save(a.out/'all-may-index.h5',template)
         sources=[str(p.parent) for p in sorted((a.month/'days').glob('*/input/index.h5'))]
-        base=Path('$OUTPUT_ROOT/syisr-storm-lp480-20240510-16-time-v3-20261120/input')
+        base=Path(os.environ['OUTPUT_ROOT'])/'syisr-storm-lp480-20240510-16-time-v3-20261120/input'
         m=load(base/'index.h5');m['jobs']=[j for j in m['jobs'] if '20240510'<=dt.datetime.fromtimestamp(j['start'],dt.timezone.utc).strftime('%Y%m%d')<='20240516']
         d=a.out/'stored-base';save(d/'index.h5',m)
         if not (d/'products').exists():(d/'products').symlink_to((base/'products').resolve())
@@ -58,11 +58,11 @@ def main(a):
     elif a.mode=='stored':
         for root in load(a.out/'stored-sources.h5'):call(a.binary,'receiver-stored-tail',root,a.out/'stored-tail')
     elif a.mode=='reports':
-        quiet=Path('$OUTPUT_ROOT/syisr-covariance-pilot-20261121/input')
+        quiet=Path(os.environ['OUTPUT_ROOT'])/'syisr-covariance-pilot-20261121/input'
         for date in ['20240520','20240531']:
             call(a.binary,'receiver-report',a.out/'covariance'/date,a.month/'days'/date/'input',quiet,a.out/'corrected-acfs'/date)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(__doc__);p.add_argument('mode',choices=['receiver-stage','indices','stage','stored','reports'])
     p.add_argument('month',type=Path);p.add_argument('out',type=Path);p.add_argument('binary',type=Path)
-    p.add_argument('--raw',type=Path,default=Path('$DATA_ROOT/L0/2024'));main(p.parse_args())
+    p.add_argument('--raw',type=Path,default=Path(os.environ.get('DATA_ROOT','/data'))/'L0/2024');main(p.parse_args())

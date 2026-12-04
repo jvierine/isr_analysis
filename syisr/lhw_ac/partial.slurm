@@ -10,10 +10,10 @@
 set -euo pipefail
 root=${1:?output root}
 original=${2:?original root}
-export PATH=$SLURM_BIN:$CONDA_ROOT/bin:$PATH
+export PATH=${SLURM_BIN:-/usr/bin}:${CONDA_ROOT:-/opt/conda}/bin:$PATH
 export LC_ALL=C LANG=C OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 cd "$root/source/syisr/lhw_ac"
 conda run -n base python -m unittest test_reduction
-srun --mpi=none --kill-on-bad-exit=1 $CONDA_ROOT/bin/python partial_voltage.py "$original" "$root/blocks" 32
+srun --mpi=none --kill-on-bad-exit=1 ${CONDA_ROOT:-/opt/conda}/bin/python partial_voltage.py "$original" "$root/blocks" 32
 conda run -n base python export_movie.py "$root/blocks" "$root/beam-geometry.h5" "$root/spectra.h5" --integration-minutes 30 --range-gates 4
 date -u >"$root/COMPLETE_PARTIAL"

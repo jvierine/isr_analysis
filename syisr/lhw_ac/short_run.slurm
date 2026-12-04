@@ -14,9 +14,9 @@
 set -euo pipefail
 root=${1:?run root}; raw=${2:?raw directory}; prefix=${3:?file prefix}; cal=${4:?satellite calibration HDF5}
 block=${5:-60}; window=${6:-5}; fps=${7:-2}
-export PATH=$FFMPEG_DIR:$SLURM_BIN:$HOME/texlive/bin/x86_64-linux:$HOME/.cargo/bin:$CONDA_ROOT/bin:$PATH
+export PATH=${FFMPEG_DIR:-/usr/bin}:${SLURM_BIN:-/usr/bin}:$HOME/texlive/bin/x86_64-linux:$HOME/.cargo/bin:${CONDA_ROOT:-/opt/conda}/bin:$PATH
 export LC_ALL=C LANG=C OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=8
-export HDF5_DIR=$CONDA_ROOT RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$CONDA_ROOT/lib"
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda} RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,${CONDA_ROOT:-/opt/conda}/lib"
 export SYISR_LHW_BLOCK_S=$block SOURCE_GIT_COMMIT=$(cd "$root/source" && git rev-parse HEAD)
 mkdir -p "$root"/{logs,bin,full}
 trap 'date -u >"$root/FAILED"' ERR

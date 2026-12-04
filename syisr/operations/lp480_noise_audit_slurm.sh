@@ -2,8 +2,8 @@
 # Read-only ten-second noise diagnostic; production products remain unchanged.
 set -euo pipefail
 code=${1:?}; decoded=${2:?}; output=${3:?}; shift 3
-export PATH=$SLURM_BIN:$HOME/.cargo/bin:$PATH
-export HDF5_DIR=$CONDA_ROOT RUSTFLAGS=-C\ link-arg=-Wl,-rpath,$CONDA_ROOT/lib
+export PATH=${SLURM_BIN:-/usr/bin}:$HOME/.cargo/bin:$PATH
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda} RUSTFLAGS=-C\ link-arg=-Wl,-rpath,${CONDA_ROOT:-/opt/conda}/lib
 export RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:-2}
 mkdir -p "$output"/{logs,bin}
 exec 8>"$output/diagnostic.lock"; flock -n 8

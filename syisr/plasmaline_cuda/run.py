@@ -1,5 +1,6 @@
 """Process a recording into separate receiver range–Doppler HDF5 products."""
 import argparse
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import ctypes as ct
 import ctypes.util
@@ -87,8 +88,8 @@ def main():
             config[key] = value
     if not config.get('data') or not config.get('output'):
         parser.error('--data and --output are required, or provide them in --config')
-    raw = Path(config['data']).expanduser().resolve()
-    output = Path(config['output']).expanduser().resolve()
+    raw = Path(os.path.expandvars(config['data'])).expanduser().resolve()
+    output = Path(os.path.expandvars(config['output'])).expanduser().resolve()
     if not raw.is_dir():
         parser.error('Data directory does not exist')
     output.mkdir(parents=True, exist_ok=True)

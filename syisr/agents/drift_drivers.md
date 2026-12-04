@@ -134,7 +134,7 @@ prediction checks, not formal likelihood-ratio significances. At300/400/
 synthetic affine-flow test verifies no artificial curvature bias and exact
 prediction of a withheld beam under all tested penalty strengths.
 
-The supplied L2 file was retrieved from compute worker-node-0. `syisr_drift_l2`
+The supplied L2 file was retrieved from the raw-data compute node. `syisr_drift_l2`
 compares successful300--600km samples within the same30min AC windows.
 All9supported directions have smaller RMS discrepancy for unchanged than
 reversed sign. However correlations are only0.018--0.452, and unchanged-sign

@@ -1,7 +1,7 @@
 # November 2023 LP480 processing
 
 All implementation and deployments use isr_analysis/main. Raw source:
-`$RAW_ROOT/LP/SY/20231115` on worker-cluster worker-node-0. The recording is
+`$RAW_ROOT/LP/SY/20231115` on the raw-data node. The recording is
 60 GB, 1324 signed Q,I int32 samples per1024-byte header, no extra IQ pair;
 11616-byte frames, 480us pulse, 16000us IPP, 100kHz sampling, front767us in the
 surveyed files. Header clocks specify15–16Nov2023; filenames contain13Nov and
@@ -100,7 +100,7 @@ The other9beams share the H profile. No geometry guard is silently loosened.
 A fixed IRI-based density gain is estimated per beam across the recording from
 high-SNR short-lag F-peak data and exact finite-pulse IRI density weighting;
 IRI controls neither individual time-dependent density nor fitted H amplitude.
-32MPI ranks x4Rayon threads run detached on analysis-host. Checkpoints are atomic;
+32MPI ranks x4Rayon threads run detached on the analysis host. Checkpoints are atomic;
 0iteration limit means convergence/stall, not an arbitrary iteration cap.
 
 Receiver noise amplitude is time/beam dependent: a checked integration had

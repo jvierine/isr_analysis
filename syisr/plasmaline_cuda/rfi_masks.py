@@ -1,8 +1,9 @@
 """Save exact pulse exclusions and surviving code windows for raw RFI examples."""
+import os
 import pathlib,json
 import h5py,numpy as np
 from pulse_mask import detect,accepted_windows,guarded_clean_runs,intervals
-root=pathlib.Path('$OUTPUT_ROOT/plasmaline-20261125/rfi-diagnostics');dest=root/'masks';dest.mkdir(exist_ok=True)
+root=pathlib.Path(os.environ['OUTPUT_ROOT'],'plasmaline-20261125/rfi-diagnostics');dest=root/'masks';dest.mkdir(exist_ok=True)
 for path in root.glob('*.h5'):
     with h5py.File(path) as f:
         if 'power_2us_adu2' not in f:continue

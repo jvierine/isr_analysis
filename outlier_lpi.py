@@ -150,7 +150,7 @@ for i in range(1,33):
 #
 # tbd: add range gates of different sizes
 #
-def lpi_files(dirname="$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054",
+def lpi_files(dirname=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054",
               avg_dur=10,  # n seconds to average
               channel="zenith-l",
               rg=60,       # how many microseconds is one range gate
@@ -745,7 +745,7 @@ if __name__ == "__main__":
 
     
     if True:
-        datadir="$ISR_DATA_ROOT/2021-12-01/usrp-rx0-r_20211201T230000_20211202T160100"
+        datadir=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2021-12-01/usrp-rx0-r_20211201T230000_20211202T160100"
         lpi_files(dirname=datadir,
                   avg_dur=10,  # n seconds to average
                   channel="misa-l",
@@ -772,7 +772,7 @@ if __name__ == "__main__":
 
     
     if False:
-        datadir="$ECLIPSE_DATA_ROOT/usrp-rx0-r_20240407T100000_20240409T110000"
+        datadir=os.environ.get("ECLIPSE_DATA_ROOT","/data/eclipse2024")+"/usrp-rx0-r_20240407T100000_20240409T110000"
         lpi_files(dirname=datadir,
                   avg_dur=10,  # n seconds to average
                   channel="zenith-l",
@@ -799,7 +799,7 @@ if __name__ == "__main__":
                   reanalyze=True)
         
         
-        datadir="$ISR_DATA_ROOT/2023-09-24/usrp-rx0-r_20230924T200050_20230925T041059/"
+        datadir=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-24/usrp-rx0-r_20230924T200050_20230925T041059/"
         # bottom-side
         lpi_files(dirname=datadir,
                   avg_dur=10,  # n seconds to average
@@ -816,7 +816,7 @@ if __name__ == "__main__":
         exit(0)
         
     if False:        
-        datadir="$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054"    
+        datadir=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054"    
         # Top-side
         lpi_files(dirname=datadir,
                   avg_dur=10,  # n seconds to average
@@ -832,7 +832,7 @@ if __name__ == "__main__":
                   reanalyze=False)
         exit(0)
     if True:
-        dirname="$ISR_DATA_ROOT/2023-09-28/usrp-rx0-r_20230928T211929_20230929T040533"
+        dirname=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-28/usrp-rx0-r_20230928T211929_20230929T040533"
         lpi_files(dirname=dirname,
                   avg_dur=10,  # n seconds to average
                   channel="zenith-l",
@@ -892,7 +892,7 @@ if __name__ == "__main__":
 
 
     if False:
-        dirname="$ISR_DATA_ROOT/2023-09-24/usrp-rx0-r_20230924T200050_20230925T041059"
+        dirname=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-24/usrp-rx0-r_20230924T200050_20230925T041059"
         lpi_files(dirname=dirname,
                   avg_dur=10,  # n seconds to average
                   channel="zenith-l",

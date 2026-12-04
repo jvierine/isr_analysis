@@ -3,9 +3,9 @@
 # sbatch [resources] SCRIPT CODE CAMPAIGN OUTPUT TIME...
 set -euo pipefail
 code=${1:?}; campaign=${2:?}; output=${3:?}; shift 3
-export PATH=$SLURM_BIN:$HOME/.cargo/bin:$PATH
+export PATH=${SLURM_BIN:-/usr/bin}:$HOME/.cargo/bin:$PATH
 export LC_ALL=C LANG=C OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-export HDF5_DIR=$CONDA_ROOT RUSTFLAGS=-C\ link-arg=-Wl,-rpath,$CONDA_ROOT/lib
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda} RUSTFLAGS=-C\ link-arg=-Wl,-rpath,${CONDA_ROOT:-/opt/conda}/lib
 export RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:?}
 export SYISR_LP480_TOP_KM=1800 SYISR_LP480_PROFILE_CURVATURE=1 SYISR_TOPSIDE_TEMPERATURE_SLOPE=1
 unset SYISR_DIAGONAL_STEP SYISR_LBFGS SYISR_DATA_STABILITY_STOP

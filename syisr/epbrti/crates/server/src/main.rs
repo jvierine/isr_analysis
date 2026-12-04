@@ -92,7 +92,8 @@ async fn save(
 ) -> Response {
     // Same-origin browser writes only; optimistic lock prevents silent multi-tab overwrite.
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if origin != "https://example.org"
+        let public = std::env::var("EPBRTI_PUBLIC_ORIGIN").ok();
+        if public.as_deref() != Some(origin)
             && origin != "http://127.0.0.1:8736"
             && origin != "http://localhost:8736"
         {
@@ -232,7 +233,7 @@ fn upgrade_fit(
 }
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = PathBuf::from(std::env::var("EPBRTI_DATA").unwrap_or("/srv/epbrti".into()));
+    let root = PathBuf::from(std::env::var("EPBRTI_DATA").unwrap_or("data".into()));
     fs::create_dir_all(root.join("snapshots"))?;
     let source = if root.join("current").exists() {
         let n: u64 = fs::read_to_string(root.join("current"))?.trim().parse()?;

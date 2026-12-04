@@ -749,13 +749,13 @@ if __name__ == "__main__":
     #    fit_lpifiles(dirn=sys.argv[1],n_avg=24,plot=bool(int(sys.argv[2])),first_lag=1,reanalyze=True, range_avg=4)
 
     if False:
-        dirname="$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/"
+        dirname=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/"
         zpm,mpm=txp.get_tx_power_model(dirn="%s/metadata/powermeter"%(dirname))
         fit_lpifiles(dirn="%s/lpi_240"%(dirname),output_dir="%s/ts"%(dirname),n_avg=12,plot=0,first_lag=0,reanalyze=True, zpm=zpm, use_gc=True)
         exit(0)
     
     if True:
-        dirname="$ISR_DATA_ROOT/2023-09-28/usrp-rx0-r_20230928T211929_20230929T040533"        
+        dirname=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-28/usrp-rx0-r_20230928T211929_20230929T040533"        
         zpm,mpm=txp.get_tx_power_model(dirn="%s/metadata/powermeter"%(dirname))
         fit_lpifiles(dirn="%s/lpi_240"%(dirname),output_dir="%s/lpi_240"%(dirname),n_avg=12,plot=0,first_lag=1,reanalyze=True, zpm=zpm, range_avg=n.array([0,2,2]))
 
@@ -773,7 +773,7 @@ if __name__ == "__main__":
         exit(0)
 
     if False:
-        dirname="$ISR_DATA_ROOT/2023-09-24/usrp-rx0-r_20230924T200050_20230925T041059"
+        dirname=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-24/usrp-rx0-r_20230924T200050_20230925T041059"
         zpm,mpm=txp.get_tx_power_model(dirn="%s/metadata/powermeter"%(dirname))
         fit_lpifiles(dirn="%s/lpi_240"%(dirname),output_dir="%s/lpi_240"%(dirname),n_avg=12,plot=0,first_lag=0,reanalyze=True, zpm=zpm)        
         exit(0)
@@ -785,7 +785,7 @@ if __name__ == "__main__":
 
 
     if False:
-        zpm,mpm=txp.get_tx_power_model(dirn="$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/metadata/powermeter")
+        zpm,mpm=txp.get_tx_power_model(dirn=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/metadata/powermeter")
         # e-region analysis
         #fit_lpifiles(dirn="lpi_30",output_dir="lpi_30/e0",n_avg=6,plot=0,first_lag=1,reanalyze=True, range_avg=0)
         fit_lpifiles(dirn="lpi_30",output_dir="lpi_30/e3",n_avg=6,plot=0,first_lag=1,reanalyze=True, range_avg=1)    

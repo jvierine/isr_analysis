@@ -3,14 +3,14 @@
 set -euo pipefail
 render_shard="${1:-0}"
 render_shards="${2:-1}"
-product_root=$OUTPUT_ROOT/plasmaline-20261125
-source_root=$HOME/src/plasmaline-cuda-20261125/syisr/plasmaline_cuda
+product_root=${OUTPUT_ROOT:?set OUTPUT_ROOT}/plasmaline-20261125
+source_root=${ISR_ANALYSIS_ROOT:-$HOME/src/isr_analysis}/syisr/plasmaline_cuda
 movie_root="$product_root/movie-0000-0101"
 extract="$source_root/rust_extract/target/release/block_display"
 render="$source_root/rust_render/target/release/plasma-rustplotlib"
 limits="$product_root/five-profiles-step2us/display_settings_frequency_normalized.h5"
-ffmpeg=$FFMPEG_DIR/ffmpeg
-export LD_LIBRARY_PATH="$CONDA_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+ffmpeg=${FFMPEG_DIR:-/usr/bin}/ffmpeg
+export LD_LIBRARY_PATH="${CONDA_ROOT:-/opt/conda}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PATH="$HOME/texlive/bin/x86_64-linux:$PATH"
 mkdir -p "$movie_root/frames"
 for index in $(seq 0 60); do

@@ -1,3 +1,4 @@
+import os
 import outlier_lpi as olpi
 import avg_range_doppler_spec as ards
 import traceback
@@ -13,7 +14,7 @@ import traceback
    #   "$ISR_DATA_ROOT/2021-12-21/usrp-rx0-r_20211221T125500_20211221T220000/",
 #"$ISR_DATA_ROOT/2023-09-28/usrp-rx0-r_20230928T211929_20230929T040533/"
 #dirs=["$ISR_DATA_ROOT/2023-09-20/usrp-rx0-r_20230920T202127_20230921T040637/"]
-dirs=["$ISR_DATA_ROOT/2023-10-14/usrp-rx0-r_20231014T130000_20231015T041500"]
+dirs=[os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-10-14/usrp-rx0-r_20231014T130000_20231015T041500"]
 for d in dirs:
     try:
         olpi.lpi_files(dirname=d,

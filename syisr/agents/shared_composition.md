@@ -47,7 +47,7 @@ Pooling beams can recover a zenith gap when another beam has usable data.
 Two near-perpendicular/calibration-unsupported directions from the earlier
 run remain excluded with their explicit error reasons.
 
-analysis-host run root: $SCRATCH_ROOT/isr_analysis/syisr-ac-shared-v7-20261118.
+Run root: $SCRATCH_ROOT/isr_analysis/syisr-ac-shared-v7-20261118.
 The detached controller runs 10 MPI ranks with 5 Rayon threads each (50 cores),
 using immutable local/NFS inputs. Each beam result and each shared-window
 checkpoint is written atomically. `latest` points to the latest complete

@@ -1,6 +1,6 @@
 {
   "source_repository": "https://github.com/jvierine/ruisdap",
-  "source_checkout": "analysis-host:$HOME/src/guisdap26/crates/guisdap-ion",
+  "source_checkout": "guisdap26/crates/guisdap-ion (private development checkout)",
   "source_state": "working-tree snapshot; includes uncommitted shared physics development",
   "source_sha256": {
     "./Cargo.toml": "726237ba8d917ad7e945787ee48622385a98a910d9eaddad645ba1a618d9aa9b",

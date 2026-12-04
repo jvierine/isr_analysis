@@ -28,7 +28,7 @@ def prepare(args,s,w):
  if (d/'covariance.h5').exists():return
  command(args,'export-profile-observations',[root,w['index']],d/'export.log')
  if s['layout']['samples']==3782:
-  old=Path('$HOME/ruisdap/local/syisr-full-range-correlated-profile-20251217-18/windows')/f"{w['index']:03d}"/'covariance.h5'
+  old=Path(os.environ.get('ULP2MS_PREVIOUS_RUN','syisr-full-range-correlated-profile-20251217-18'),'windows')/f"{w['index']:03d}"/'covariance.h5'
   if old.exists():
    (d/'covariance.h5').symlink_to(old);return
  selected=None

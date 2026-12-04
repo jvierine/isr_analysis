@@ -2,12 +2,12 @@
 
 Canonical source: `isr_analysis/syisr/epbrti` on `main`.
 
-Persistent SYISR event editor deployed at https://example.org/epbrti/.
+Persistent SYISR event editor, served under `/epbrti/` behind a reverse proxy.
 
 - Rust/Wasm: physical coordinate transforms, finite angular beam forward prediction, brush state.
 - WebGL2: nearest-neighbor native RTI textures, zoom, edit overlay, independent cross sections.
 - Rust/Axum: shared state with optimistic revisions, immutable HDF5 snapshots, atomic current pointer.
-- Server data: `/srv/epbrti`; scientific source HDF5 in `science/`, public derived textures in `public/`, edits in `snapshots/`.
+- Server data: `$EPBRTI_DATA` (default `./data`); browser writes are accepted from localhost and `$EPBRTI_PUBLIC_ORIGIN`; scientific source HDF5 in `science/`, public derived textures in `public/`, edits in `snapshots/`.
 
 Run the following from `syisr/epbrti`. The `web/` interface needs no build apart from its Wasm module:
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-base=$SCRATCH_ROOT/isr_analysis/syisr-ac-joint-v3-20261116
-input=$SCRATCH_ROOT/isr_analysis/syisr-ac-native-v2-20261116/run
+base=${SCRATCH_ROOT:?set SCRATCH_ROOT}/isr_analysis/syisr-ac-joint-v3-20261116
+input=${SCRATCH_ROOT:?set SCRATCH_ROOT}/isr_analysis/syisr-ac-native-v2-20261116/run
 while ps -p 1048146 -o args= | grep -F "$base/syisr_joint_v3" >/dev/null; do sleep 30; done
 "$base/syisr_joint_v3" "$input" validate 0 "$base/pilot-v3"
 # Superseded pilot only; never stop unrelated work.

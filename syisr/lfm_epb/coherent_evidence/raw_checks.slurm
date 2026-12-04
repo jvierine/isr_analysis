@@ -8,4 +8,4 @@
 #SBATCH --job-name=epb-raw-checks
 set -euo pipefail
 code=${1:?code};out=${2:?out}
-$CONDA_ROOT/bin/conda run -n base python "$code/syisr/lfm_epb/coherent_evidence/raw_checks.py" $OUTPUT_ROOT/lfm_epb/20260301/multibeam/parts "$out/raw_checks.h5"
+${CONDA_ROOT:-/opt/conda}/bin/conda run -n base python "$code/syisr/lfm_epb/coherent_evidence/raw_checks.py" ${OUTPUT_ROOT:?set OUTPUT_ROOT}/lfm_epb/20260301/multibeam/parts "$out/raw_checks.h5"

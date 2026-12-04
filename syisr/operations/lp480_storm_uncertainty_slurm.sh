@@ -2,9 +2,9 @@
 # Add provisional parameter errors to immutable Sanya storm fits.
 set -euo pipefail
 export LC_ALL=C LANG=C OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1
-export LD_LIBRARY_PATH=$CONDA_ROOT/lib:${LD_LIBRARY_PATH:-}
+export LD_LIBRARY_PATH=${CONDA_ROOT:-/opt/conda}/lib:${LD_LIBRARY_PATH:-}
 export SYISR_LP480_TOP_KM=1800 SYISR_FIX_HELIUM_ZERO=1
-base=$OUTPUT_ROOT
+base=${OUTPUT_ROOT:?set OUTPUT_ROOT}
 root=$base/sanya-may2024-uncertainty
 original=$base/syisr-month-lp480-covariance-202405-128-20261123/days
 calibrated=$base/syisr-lp480-topside-calibrated-2024/202405/snapshot
@@ -20,7 +20,7 @@ fit_window() {
     local output=$root/h5/$time.h5
     [[ -s "$output" ]] && return 0
     "$binary" uncertainty-normal "$dayroot/input" "$nominal" "$normal" &&
-    $CONDA_ROOT/bin/python "$root/lp480_export_uncertainty.py" "$normal" "$calibrated/$time.h5" "$output"
+    ${CONDA_ROOT:-/opt/conda}/bin/python "$root/lp480_export_uncertainty.py" "$normal" "$calibrated/$time.h5" "$output"
 }
 export -f fit_window
 mkdir -p "$root"/{normal,h5,logs}

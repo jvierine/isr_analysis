@@ -18,7 +18,7 @@ raw=${2:?raw directory}
 l2=${3:?L2 file or none}
 src=${SLURM_SUBMIT_DIR:?submit from the workspace directory}
 export PATH=$HOME/.cargo/bin:$PATH LC_ALL=C LANG=C
-export HDF5_DIR=${HDF5_DIR:-$CONDA_ROOT}
+export HDF5_DIR=${HDF5_DIR:-${CONDA_ROOT:-/opt/conda}}
 export RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$HDF5_DIR/lib"
 export RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 mkdir -p "$root/logs" "$root/bin"

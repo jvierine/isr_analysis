@@ -7,10 +7,10 @@
 #SBATCH --mem=48G
 #SBATCH --time=02:00:00
 set -euo pipefail
-export PATH=$SLURM_BIN:$PATH
+export PATH=${SLURM_BIN:-/usr/bin}:$PATH
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1
 code=${1:?code}; root=${2:?root}
 ((SLURM_NTASKS<=16)) || exit 1
-mpi=$CONDA_ROOT/envs/py311
+mpi=${CONDA_ROOT:-/opt/conda}/envs/py311
 cd "$code"
 "$mpi/bin/mpirun" -np "$SLURM_NTASKS" "$mpi/bin/python" syisr/lfm_epb/symmetry_validation.py "$root"

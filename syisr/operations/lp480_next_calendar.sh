@@ -6,7 +6,7 @@ code=${1:?};root=${2:?};month=${3:?};survey=${4:?};previous=${5:?}
 # Optional server-local official IRI installation. Generate date-matched tables
 # inside the detached allocation rather than uploading them from a workstation.
 if [[ -n ${SYISR_IRI_DIRECTORY:-} ]]; then
- $CONDA_ROOT/bin/conda run --no-capture-output -n base python - "$code" "$root" "$month" "$SYISR_IRI_DIRECTORY" <<'PY'
+ ${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python - "$code" "$root" "$month" "$SYISR_IRI_DIRECTORY" <<'PY'
 import datetime as dt,subprocess,sys
 from pathlib import Path
 code,root,month,iri=sys.argv[1:]
@@ -22,7 +22,7 @@ mkdir -p "$root/bin"
 for name in lp480_maps lp480_diagnostics lp480_residual_time; do cp "$previous/bin/$name" "$root/bin/";done
 cp "$previous/COMPUTE_PLOT_BUILD_COMPLETE" "$root/COMPUTE_PLOT_BUILD_COMPLETE"
 export SYISR_DAILY_DEPENDENCY="${SYISR_DAILY_DEPENDENCY:+$SYISR_DAILY_DEPENDENCY:}${SLURM_JOB_ID:?}"
-$CONDA_ROOT/bin/conda run --no-capture-output -n base python - "$code" "$root" "$month" "$previous" <<'PY'
+${CONDA_ROOT:-/opt/conda}/bin/conda run --no-capture-output -n base python - "$code" "$root" "$month" "$previous" <<'PY'
 import sys,calendar,datetime as dt,subprocess,h5py,json,os
 from pathlib import Path
 code,root,month=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
@@ -32,6 +32,6 @@ for day in days:
  with h5py.File(root/'daily-index'/f'{day}.h5') as f:manifest=json.loads(bytes(f['json_utf8'][:]))
  for t in {j['start'] for j in manifest['jobs']}:assert (root/'references'/f'{t}.h5').exists(),f'Missing date-matched IRI reference {t}'
 dependency=['--initial-dependency',os.environ['SYISR_DAILY_DEPENDENCY']] if os.environ.get('SYISR_DAILY_DEPENDENCY') else []
-subprocess.run(['$CONDA_ROOT/bin/conda','run','--no-capture-output','-n','base','python',str(code/'syisr/operations/lp480_corrected_submit.py'),'--cores',os.environ.get('SYISR_DAILY_CORES','128'),*dependency,'--previous-run',str(previous/'days'/(dt.date(y,m,1)-dt.timedelta(days=1)).strftime('%Y%m%d')),str(code),str(root),str(root/'original'),str(root/'receiver'),*days],check=True)
+subprocess.run([os.path.join(os.environ.get('CONDA_ROOT','/opt/conda'),'bin','conda'),'run','--no-capture-output','-n','base','python',str(code/'syisr/operations/lp480_corrected_submit.py'),'--cores',os.environ.get('SYISR_DAILY_CORES','128'),*dependency,'--previous-run',str(previous/'days'/(dt.date(y,m,1)-dt.timedelta(days=1)).strftime('%Y%m%d')),str(code),str(root),str(root/'original'),str(root/'receiver'),*days],check=True)
 PY
 date -u >"$root/DAILY_QUEUE_SUBMITTED"

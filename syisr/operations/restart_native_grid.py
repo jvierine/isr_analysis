@@ -1,8 +1,8 @@
 """Detached restart; only orchestration. Scientific processing remains Rust."""
 import sys,subprocess as sp,time
 from pathlib import Path
-sys.path.insert(0,'$HOME/src/isr_analysis_syisr_native_v2_run/syisr/operations')
-from remote_driver import ROOT,AV,SSH,node,run,pipe,log
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from remote_driver import ROOT,AV,SSH,RAW_NODE,node,run,pipe,log
 stamp=time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())
 stop=f'''set -e
 cd {AV}
@@ -15,14 +15,14 @@ mkdir -p run/fits run/fit-failures transfer-{stamp}
 rm -f run/DECODE_COMPLETE
 '''
 run(SSH+[stop]);log('Previous MPI stopped; prior fits archived')
-run(node(22000,f'test -f {ROOT}/run/DECODE_COMPLETE'))
+run(node(RAW_NODE,f'test -f {ROOT}/run/DECODE_COMPLETE'))
 source=f'''set -e
 cd {ROOT}/run
 find decoded -maxdepth 1 -regextype posix-extended -regex 'decoded/[0-9]{{6}}.h5' -print > /tmp/syisr-final-list-{stamp}
 printf '%s\\n' decode-failures DECODE_COMPLETE >> /tmp/syisr-final-list-{stamp}
 tar cf - -T /tmp/syisr-final-list-{stamp}
 '''
-pipe(node(22000,source),SSH+[f'tar xf - -C {AV}/transfer-{stamp}'])
+pipe(node(RAW_NODE,source),SSH+[f'tar xf - -C {AV}/transfer-{stamp}'])
 log('Complete decoded products transferred to staging; temporary references excluded')
 launch=f'''set -e
 cd {AV}

@@ -1,3 +1,4 @@
+import os
 import numpy as n
 import matplotlib.pyplot as plt
 import h5py
@@ -123,7 +124,7 @@ def fit(zpm,mpm,fname="il_1693950288.h5"):
 if __name__ == "__main__":
     fl=glob.glob("tmp/il_*.h5")
     fl.sort()
-    zpm,mpm=txp.get_tx_power_model(dirn="$ISR_DATA_ROOT/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/metadata/powermeter")    
+    zpm,mpm=txp.get_tx_power_model(dirn=os.environ.get("ISR_DATA_ROOT","/data/isr")+"/2023-09-05/usrp-rx0-r_20230905T214448_20230906T040054/metadata/powermeter")    
     pwr,rgs,ts=fit(zpm,mpm,fl[0])
     S=n.zeros([len(fl),len(pwr)])
 

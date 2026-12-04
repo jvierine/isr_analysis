@@ -19,7 +19,7 @@ out=${2:?output root}
 maxiter=${3:?maximum iterations}
 src=${SLURM_SUBMIT_DIR:?submit from the workspace directory}
 export PATH=$HOME/.cargo/bin:$PATH LC_ALL=C LANG=C
-export HDF5_DIR=${HDF5_DIR:-$CONDA_ROOT}
+export HDF5_DIR=${HDF5_DIR:-${CONDA_ROOT:-/opt/conda}}
 export RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$HDF5_DIR/lib"
 export RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:-4} OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 mkdir -p "$out/logs" "$out/bin" "$out/shared-windows" "$out/joint-fits" "$out/failures"

@@ -5,7 +5,7 @@ long-pulse complex lag products. The fitted composition is NOT prescribed by
 IRI, and supplied L2 fits are not inputs. This is a local broad-footprint fit,
 not a full-profile composition inversion.
 
-Live results: <private-review>/syisr-hplus.html
+Results are reviewed on the project's private web review page.
 
 ## Executed measurement
 
@@ -118,12 +118,12 @@ joint profiles. `hplus_validate`: synthetic recovery and kernel tests.
 `hplus_sensitivity`: proton-temperature controls. `hplus_msis_check`: prescribed
 neutral atmosphere scale check. `hplus_export`: named float32 HDF5 datasets.
 
-Authoritative products remain on analysis-host:
+Authoritative products remain on the analysis host:
 
     $SCRATCH_ROOT/ruisdap/syisr/hplus/2023-11-15-night-zenith/
 
-The real NFS mount must be present before bulk writes. Original raw data are
-on worker-cluster worker node 0 at `$RAW_ROOT/LP/SY/20231115`. Build on a
+The shared product mount must be present before bulk writes. Original raw data
+are on the raw-data node at `$RAW_ROOT/LP/SY/20231115`. Build on a
 machine with the matching HDF5 runtime (or provide that runtime explicitly).
 Raw records, observational fits, PNG products and receiver data are NOT
 vendored into this source repository. The shared `isr-ion` crate supplies
@@ -172,7 +172,7 @@ profiles a residual-background amplitude against its independent reference
 error. The copied range-coupled optimizer and pulse-screen algorithms originate
 in the shared isr-ion SYISR work; their working files were left unchanged.
 
-`profile_worker.py` schedules two-start fixed-H nuisance fits. Five worker-cluster
+`profile_worker.py` schedules two-start fixed-H nuisance fits. Five worker
 nodes evaluated 63 profile points. Every measured lag 0–400 us is retained;
 imaginary zero-lag is not independent. H and He are free; O is the remainder.
 No common-ambiguity filtering is asserted: the forward model handles unequal
@@ -187,8 +187,8 @@ The electron-theory control changes H by <.004 at this zenith aspect. He=.013
 is a best value, not an established helium detection.
 
 Six screened hourly refits and all control inputs/outputs are archived in the
-parent NFS product directory under `combined-v2/`. The web review and Memo 52:
-<private-review>/syisr-hplus-refit.html
+parent NFS product directory under `combined-v2/`. The web review is
+described in Memo 52.
 
 Five library controls and the independent exact filtered response kernel test
 pass. `hplus_export_combined` writes named float32 time/altitude HDF5 products,
@@ -229,8 +229,8 @@ interpolation, not the complete physical collisionless approximation. Ranges
 within 3 degrees of perpendicular are withheld, with the contiguous supported
 range explicitly recorded; no missing-cell interpolation is presented as a fit.
 
-The 2026-11-15 campaign attempted 550 half-hour beam/time profiles on analysis-host and
-five eligible worker-cluster laptops (128 CPU workers total; work laptop excluded).
+The 2026-11-15 campaign attempted 550 half-hour beam/time profiles on the analysis
+host and five worker nodes (128 CPU workers total).
 Initial status was 542 converged / 8 not converged. Retrying the eight profiles
 with 800 iterations from the best initial solution and nearest converged time
 in the same beam yielded 544 converged / 6 still flagged. Optimizer convergence
@@ -246,8 +246,8 @@ nominal altitude. **Absolute Ne is unavailable without power calibration.**
 native `power_adu2` is not electron density and is not an r-squared corrected
 quantity. Physical Doppler sign also awaits an independent check.
 
-The common RUISDAP field renderer displays all beams at
-`<private-review>/syisr-campaign.html`; selection retrieves only one
+The common RUISDAP field renderer displays all beams on
+the private campaign review page; selection retrieves only one
 integration diagnostic and shows measured/model lag products on common real and
 imaginary vertical scales. Native products and detailed fits are archived at
 `$SCRATCH_ROOT/ruisdap/syisr/20261115-lp-full-v2/`.

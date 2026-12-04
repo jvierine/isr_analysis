@@ -13,7 +13,7 @@ is required. Neither the physical spectrum nor the likelihood is changed.
 The 41-test suite passes. Independent difference tests cover all six local
 coordinates, H/He/O mixtures, the altitude taper, magnetized/unmagnetized
 electrons, electron-fluctuation switches, and the full measured-lag Jacobian.
-On analysis-host, one 462-cell, 9,176-product beam has residual relative error
+On the analysis host, one 462-cell, 9,176-product beam has residual relative error
 6.89e-16, Jacobian Frobenius relative difference 4.89e-7 versus finite
 differences, and maximum informative-column difference 6.11e-6.
 Six alternating same-process trials with four Rayon threads give median

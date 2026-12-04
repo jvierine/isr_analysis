@@ -1,6 +1,7 @@
 """Minute-by-minute raw broadband RFI indicators; no CUDA or plotting."""
+import os
 import pathlib,h5py,numpy as np
-base=pathlib.Path('$OUTPUT_ROOT/plasmaline-20261125')
+base=pathlib.Path(os.environ['OUTPUT_ROOT'],'plasmaline-20261125')
 root=base/'dual-channel-hour';out=base/'rfi-diagnostics'/'overview.h5'
 with h5py.File(out.with_suffix('.partial.h5'),'w') as dst:
     for center in (436000000,444000000):

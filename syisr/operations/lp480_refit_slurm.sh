@@ -5,9 +5,9 @@
 # With epochs, run a validation pilot. Without epochs, run all temporal sweeps.
 set -euo pipefail
 code=${1:?code}; base=${2:?base run}; root=${3:?output run}; shift 3
-export PATH=$SLURM_BIN:$HOME/.cargo/bin:$PATH
+export PATH=${SLURM_BIN:-/usr/bin}:$HOME/.cargo/bin:$PATH
 export LC_ALL=C LANG=C OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-export HDF5_DIR=$CONDA_ROOT
+export HDF5_DIR=${CONDA_ROOT:-/opt/conda}
 export RUSTFLAGS="-C link-arg=-Wl,-rpath,$HDF5_DIR/lib"
 export RANKS=${SLURM_NTASKS:?} RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:?}
 export SYISR_LP480_TOP_KM=1800 SYISR_LP480_PROFILE_CURVATURE=1

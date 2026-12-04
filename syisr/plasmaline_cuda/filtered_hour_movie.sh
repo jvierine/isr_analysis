@@ -8,9 +8,9 @@ viewmax="${4:-500}"
 vmin="${5:--0.1}"
 color_tag="${vmin//-/m}"
 color_tag="${color_tag//./p}"
-root=$OUTPUT_ROOT/plasmaline-20261125/dual-channel-hour
-src=$HOME/src/plasmaline-cuda-20261125/syisr/plasmaline_cuda
-export LD_LIBRARY_PATH="$CONDA_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+root=${OUTPUT_ROOT:?set OUTPUT_ROOT}/plasmaline-20261125/dual-channel-hour
+src=${ISR_ANALYSIS_ROOT:-$HOME/src/isr_analysis}/syisr/plasmaline_cuda
+export LD_LIBRARY_PATH="${CONDA_ROOT:-/opt/conda}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PATH="$HOME/texlive/bin/x86_64-linux:$PATH"
 if test "$sigma" = 50; then movie="$root/gaussian-sigma50"; else movie="$root/gaussian-f$sigma-r$sigma"; fi
 products="$movie"
@@ -38,5 +38,5 @@ done
 if test "$shard" -ne 0; then exit 0; fi
 while test "$(find "$movie/frames" -maxdepth 1 -name 'frame-*.png' | wc -l)" -lt 60; do sleep 5; done
 "$src/rust_extract/target/release/dual_manifest" "$root"
-$FFMPEG_DIR/ffmpeg -hide_banner -loglevel warning -y -framerate 4 -i "$movie/frames/frame-%05d.png" -vf fps=24 -c:v libx264 -threads 4 -preset fast -crf 16 -pix_fmt yuv420p -movflags +faststart "$movie/plasmaline-20261125-0000-0100-filtered-sigma$sigma-range$viewmax-vmin$color_tag.mp4"
+${FFMPEG_DIR:-/usr/bin}/ffmpeg -hide_banner -loglevel warning -y -framerate 4 -i "$movie/frames/frame-%05d.png" -vf fps=24 -c:v libx264 -threads 4 -preset fast -crf 16 -pix_fmt yuv420p -movflags +faststart "$movie/plasmaline-20261125-0000-0100-filtered-sigma$sigma-range$viewmax-vmin$color_tag.mp4"
 echo "MOVIE COMPLETE: 60 filtered one-minute integrations; Gaussian sigma $sigma native bins"

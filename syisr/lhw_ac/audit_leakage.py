@@ -3,6 +3,7 @@
 Assumes the enormous code-synchronous near-range signal is direct transmitter
 leakage. The fitted delay includes any unrecorded transmit start offset.
 """
+import os
 from pathlib import Path
 import sys, hashlib
 import numpy as np
@@ -10,10 +11,10 @@ import h5py
 from scipy.io import loadmat
 
 root = Path(sys.argv[1])
-source = Path('$SYISR_TOOL_ROOT/process_new/ht_0.05_new.mat')
+source = Path(os.environ['SYISR_TOOL_ROOT'],'process_new/ht_0.05_new.mat')
 filt = loadmat(source)['ht'].ravel()
 filt = filt/filt.sum()
-codes = np.loadtxt('$SYISR_TOOL_ROOT/setting/AC_32.txt')
+codes = np.loadtxt(os.path.join(os.environ['SYISR_TOOL_ROOT'],'setting/AC_32.txt'))
 local = np.array([[1 if x=='+' else -1 for x in l.strip()] for l in
                   (root/'source/syisr/m32-reference.bc').read_text().splitlines() if l.strip()])
 assert np.array_equal(codes,local)

@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """Transport/orchestration only; scientific computation is Rust.
-Runs on the work Linux laptop in a detached session, independent of the Mac.
+Runs in a detached session on a controller host. Hosts and paths come from the
+environment: DECODE_ROOT and RAW_ROOT on the raw-data node, BUILD_PREFIX on the
+build node, ANALYSIS_ROOT on the MPI host reached with ANALYSIS_SSH_HOST.
+NODE_RUNNER is a command prefix that takes <node> <shell-command>.
 """
 import subprocess as sp,sys,time,shlex,os,traceback
 from pathlib import Path
-ROOT='$WORKER_HOME/syisr-full-ac-native-v2-20261116'
-AV='$SCRATCH_ROOT/isr_analysis/syisr-ac-native-v2-20261116'
+def env(name):
+ v=os.environ.get(name)
+ if not v:raise SystemExit(f'Set {name}')
+ return v
+ROOT=env('DECODE_ROOT')
+AV=env('ANALYSIS_ROOT')
 LOCAL=Path(__file__).resolve().parents[2]
-NODE=['$HOME/anaconda3/bin/conda','run','--no-capture-output','-n','base','python','$HOME/src/worker-cluster/scripts/connect-node.py']
-SSH=['ssh','-o','BatchMode=yes','-o','ControlPath=none','-o','ServerAliveInterval=30','j@<analysis-host>']
+NODE=shlex.split(env('NODE_RUNNER'))
+SSH=['ssh','-o','BatchMode=yes','-o','ControlPath=none','-o','ServerAliveInterval=30',env('ANALYSIS_SSH_HOST')]
+BUILD_NODE=os.environ.get('BUILD_NODE','build');RAW_NODE=os.environ.get('RAW_NODE','raw')
 def node(port,command):return NODE+[str(port),command]
 def run(cmd,capture=False):return sp.run(cmd,check=True,stdout=sp.PIPE if capture else None,text=capture)
 def pipe(a,b):
@@ -17,30 +25,31 @@ def pipe(a,b):
   if p.wait()!=0:raise RuntimeError('source pipeline failed')
 def log(s):print(time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),s,flush=True)
 def main():
- log('Building/test Rust on22002; rawdecode on22000; analysis-hostMPI capped48cores plus1plotter')
+ log('Building/test Rust on build node; raw decode on raw-data node; analysis-host MPI capped at 48 cores plus 1 plotter')
+ BP=env('BUILD_PREFIX');RAW=env('RAW_ROOT')
  build=f'''set -e
 cd {ROOT}/code/syisr
-export HDF5_DIR=$WORKER_HOME/syisr-ac-pilot-20261116/deps/root/usr/lib/x86_64-linux-gnu/hdf5/serial
-export LD_LIBRARY_PATH=$WORKER_HOME/syisr-ac-pilot-20261116/deps/root/usr/lib/x86_64-linux-gnu
-export CARGO_TARGET_DIR=$WORKER_HOME/syisr-ac-pilot-20261116/model/target
+export HDF5_DIR={BP}/deps/root/usr/lib/x86_64-linux-gnu/hdf5/serial
+export LD_LIBRARY_PATH={BP}/deps/root/usr/lib/x86_64-linux-gnu
+export CARGO_TARGET_DIR={BP}/model/target
 export CARGO_BUILD_JOBS=4
-$WORKER_HOME/.cargo/bin/cargo test --release --lib > {ROOT}/tests.log 2>&1
-$WORKER_HOME/.cargo/bin/cargo build --release --bin syisr_ac > {ROOT}/build.log 2>&1
+$HOME/.cargo/bin/cargo test --release --lib > {ROOT}/tests.log 2>&1
+$HOME/.cargo/bin/cargo build --release --bin syisr_ac > {ROOT}/build.log 2>&1
 '''
- run(node(22002,build))
- run(node(22000,f'mkdir -p {ROOT}/bin {ROOT}/run/decoded {ROOT}/logs'))
- pipe(node(22002,'cat $WORKER_HOME/syisr-ac-pilot-20261116/model/target/release/syisr_ac'),node(22000,f'cat > {ROOT}/bin/syisr_ac && chmod +x {ROOT}/bin/syisr_ac'))
+ run(node(BUILD_NODE,build))
+ run(node(RAW_NODE,f'mkdir -p {ROOT}/bin {ROOT}/run/decoded {ROOT}/logs'))
+ pipe(node(BUILD_NODE,f'cat {BP}/model/target/release/syisr_ac'),node(RAW_NODE,f'cat > {ROOT}/bin/syisr_ac && chmod +x {ROOT}/bin/syisr_ac'))
  phase=LOCAL/'syisr/m32-reference.bc'
- with phase.open('rb')as f:sp.run(node(22000,f'cat > {ROOT}/run/m32-reference.bc'),stdin=f,check=True)
+ with phase.open('rb')as f:sp.run(node(RAW_NODE,f'cat > {ROOT}/run/m32-reference.bc'),stdin=f,check=True)
  raw=f'''set -e
 cd {ROOT}/run
 bin={ROOT}/bin/syisr_ac
-if [ ! -s campaign.h5 ];then "$bin" index $RAW_ROOT/AC/SY/20251006 "$PWD/m32-reference.bc" $RAW_ROOT/L2_4parameters/OSAYA_TISR01_IFIT_L2_DAY_20251006000000_V01.00_N_AC_01min.h5 "$PWD";fi
+if [ ! -s campaign.h5 ];then "$bin" index {RAW}/AC/SY/20251006 "$PWD/m32-reference.bc" {RAW}/L2_4parameters/OSAYA_TISR01_IFIT_L2_DAY_20251006000000_V01.00_N_AC_01min.h5 "$PWD";fi
 "$bin" decode "$PWD" 4
 '''
  with (LOCAL/'raw-stage.sh').open('w')as f:f.write(raw)
- with (LOCAL/'raw-stage.sh').open('rb')as f:sp.run(node(22000,f'cat > {ROOT}/raw-stage.sh'),stdin=f,check=True)
- run(node(22000,f'nohup bash {ROOT}/raw-stage.sh > {ROOT}/logs/raw.log 2>&1 < /dev/null & echo RAW_PID=$!'))
+ with (LOCAL/'raw-stage.sh').open('rb')as f:sp.run(node(RAW_NODE,f'cat > {ROOT}/raw-stage.sh'),stdin=f,check=True)
+ run(node(RAW_NODE,f'nohup bash {ROOT}/raw-stage.sh > {ROOT}/logs/raw.log 2>&1 < /dev/null & echo RAW_PID=$!'))
  run(SSH+[f'mkdir -p {AV}/code {AV}/run/decoded {AV}/logs'])
  pipe(['tar','czf','-','--exclude=target','--exclude=.git','-C',str(LOCAL),'syisr'],SSH+[f'tar xzf - -C {AV}/code'])
  with phase.open('rb')as f:sp.run(SSH+[f'cat > {AV}/run/m32-reference.bc'],stdin=f,check=True)
@@ -49,8 +58,8 @@ if [ ! -s campaign.h5 ];then "$bin" index $RAW_ROOT/AC/SY/20251006 "$PWD/m32-ref
  log('Native/adaptive Rust builds/tests passed; awaiting fullraw manifest')
  while True:
   try:
-   run(node(22000,f'test -s {ROOT}/run/campaign.h5'))
-   pipe(node(22000,f'cat {ROOT}/run/campaign.h5'),SSH+[f'cat > {AV}/run/campaign.h5.partial && mv {AV}/run/campaign.h5.partial {AV}/run/campaign.h5'])
+   run(node(RAW_NODE,f'test -s {ROOT}/run/campaign.h5'))
+   pipe(node(RAW_NODE,f'cat {ROOT}/run/campaign.h5'),SSH+[f'cat > {AV}/run/campaign.h5.partial && mv {AV}/run/campaign.h5.partial {AV}/run/campaign.h5'])
    break
   except sp.CalledProcessError:time.sleep(15)
  mpi=f'''set -e
@@ -67,17 +76,17 @@ mpirun -np 24 --map-by slot:PE=2 --bind-to core {AV}/code/syisr/target/release/s
  receipts=LOCAL/'transferred-native-v2-dwells.txt'
  copied=set(receipts.read_text().splitlines())if receipts.exists()else set()
  while True:
-  listing=run(node(22000,f'find {ROOT}/run/decoded -maxdepth 1 -name "[0-9]*.h5" -printf "%f\\n"'),True).stdout.splitlines()
+  listing=run(node(RAW_NODE,f'find {ROOT}/run/decoded -maxdepth 1 -name "[0-9]*.h5" -printf "%f\\n"'),True).stdout.splitlines()
   fresh=sorted(set(listing)-copied)
   if fresh:
    entries=' '.join(shlex.quote('decoded/'+x)for x in fresh)
-   pipe(node(22000,f'tar cf - -C {ROOT}/run {entries}'),SSH+[f'tar xf - -C {AV}/run'])
+   pipe(node(RAW_NODE,f'tar cf - -C {ROOT}/run {entries}'),SSH+[f'tar xf - -C {AV}/run'])
    copied.update(fresh);receipts.write_text('\n'.join(sorted(copied))+'\n');log(f'Transferred{len(copied)}decoded dwells')
-  done=sp.run(node(22000,f'test -f {ROOT}/run/DECODE_COMPLETE'),stdout=sp.DEVNULL).returncode==0
+  done=sp.run(node(RAW_NODE,f'test -f {ROOT}/run/DECODE_COMPLETE'),stdout=sp.DEVNULL).returncode==0
   if done:
-   pipe(node(22000,f'tar cf - -C {ROOT}/run DECODE_COMPLETE decode-failures'),SSH+[f'tar xf - -C {AV}/run'])
+   pipe(node(RAW_NODE,f'tar cf - -C {ROOT}/run DECODE_COMPLETE decode-failures'),SSH+[f'tar xf - -C {AV}/run'])
    # A partial/failed rawdwell is explicitly recorded, never silently markedvalid.
-   log('Allrawdwells attempted and transferred; MPI continues independently on analysis-host')
+   log('Allrawdwells attempted and transferred; MPI continues independently on the analysis host')
    break
   time.sleep(60)
  (LOCAL/'TRANSPORT_COMPLETE').write_text(time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()))
