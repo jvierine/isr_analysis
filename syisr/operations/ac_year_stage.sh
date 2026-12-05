@@ -65,7 +65,10 @@ visit)
   cp -n "$BIN/syisr_joint" "$BIN/syisr_ac" "$o/bin/"
   export SYISR_FIX_HELIUM_ZERO=1 SYISR_H_SPLINE=$R/splines/$d.h5 SYISR_BASELINE_ROOT=$R/$d-v3all \
     SYISR_JOINT_SEED_ROOT=$R/$d-v3shared/joint-fits
-  exec bash operations/ac_joint_slurm.sh "$v" "$o" 0 all
+  bash operations/ac_joint_slurm.sh "$v" "$o" 0 all
+  # A day whose visits all failed is not finished.
+  n=$(ls "$o/joint-fits" | grep -c '\.h5$' || true)
+  [ "$n" -gt 0 ] || { rm -f "$o/COMPLETE"; echo "no visit fits"; exit 1; }
   ;;
 export)
   # d is YYYYMM: every finished day of the month.

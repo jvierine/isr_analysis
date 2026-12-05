@@ -171,6 +171,11 @@ fn percentile(v: &mut Vec<f64>, q: f64) -> Option<f64> {
     v.sort_by(f64::total_cmp);
     Some(v[((v.len() - 1) as f64 * q).round() as usize])
 }
+/// Code cycles per variance block: four, or two for profiles under 32 cycles.
+pub(crate) fn block_cycles(total_cycles: usize) -> usize {
+    if total_cycles >= 32 { 4 } else { 2 }
+}
+
 fn mean(blocks: &[Block], indices: &[usize], m: usize) -> (Vec<C>, Vec<usize>) {
     let mut sums = vec![C::default(); m];
     let mut n = vec![0; m];
@@ -374,14 +379,20 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
     let mut noise = vec![[0.; 2]; NL + 1];
     let exposure = dwells.iter().map(|d| d.pulses as f64 * 0.02133).sum();
     let pulses: usize = dwells.iter().map(|d| d.pulses).sum();
+    // Data covariance from the scatter of block means, each block made of
+    // complete code cycles of one dwell. Four-cycle blocks when the profile
+    // has at least 32 cycles (60 s visits); otherwise two-cycle blocks, so
+    // that a 30 s visit (22 cycles, the L2 cadence of 30 s-dwell scans) still
+    // gives the eight or more blocks the variance estimate needs.
+    let block_cycles = block_cycles(dwells.iter().map(|d| d.cycles).sum());
     for (di, d) in dwells.iter().enumerate() {
         for l in 0..=NL {
             for k in 0..2 {
                 noise[l][k] += d.noise[l][k] * d.pulses as f64 / pulses as f64;
             }
         }
-        for first in (0..d.cycles).step_by(4) {
-            let end = (first + 4).min(d.cycles);
+        for first in (0..d.cycles).step_by(block_cycles) {
+            let end = (first + block_cycles).min(d.cycles);
             if end - first < 2 {
                 continue;
             }
@@ -1012,7 +1023,7 @@ pub fn fit(
             bootstrap_nodes: vec![],
         });
     }
-    let profile=Profile{brownian:crate::sanya::config::configured_model()?,response_model:None,schema:"syisr-ac-joint-spline-profile-v3".into(),job:job.clone(),exposure_s:exposure,cycles:dwells.iter().map(|d|d.cycles).sum(),screen_fraction:baseline.screen_fraction,calibration_gain:Some(gain),calibration_fractional_error:Some(gain_error),gates,bootstrap:"Stratified four-complete-code-cycle blocks, synchronized over all altitudes and lags; full joint nuisance refit in each draw; one common calibration perturbation per draw; conditional on spline spacing, H/O composition and receiver model".into(),source_dwells:job.dwells.clone(),altitude_edges_km:gategrid.iter().map(|g|g.lower_altitude_km).chain(std::iter::once(gategrid.last().unwrap().upper_altitude_km)).collect()};
+    let profile=Profile{brownian:crate::sanya::config::configured_model()?,response_model:None,schema:"syisr-ac-joint-spline-profile-v3".into(),job:job.clone(),exposure_s:exposure,cycles:dwells.iter().map(|d|d.cycles).sum(),screen_fraction:baseline.screen_fraction,calibration_gain:Some(gain),calibration_fractional_error:Some(gain_error),gates,bootstrap:format!("Stratified {}-complete-code-cycle blocks, synchronized over all altitudes and lags; full joint nuisance refit in each draw; one common calibration perturbation per draw; conditional on spline spacing, H/O composition and receiver model",block_cycles(dwells.iter().map(|d|d.cycles).sum())),source_dwells:job.dwells.clone(),altitude_edges_km:gategrid.iter().map(|g|g.lower_altitude_km).chain(std::iter::once(gategrid.last().unwrap().upper_altitude_km)).collect()};
     let mut result=Joint{h_transition:shape.as_deref().map(|s|crate::h_transition::Transition::new(s.clone(),[fitted.nodes[0].h_fraction,fitted.nodes[1].h_fraction])),helium_layer:shape.as_ref().map(|_|{let x=encode(&fitted.nodes);crate::h_transition::HeliumLayer::new([x[17],x[23],x[29]])}),profile,spline,h_spline,h_control_altitude_km:h_controls,h_smoothing_spacing_multiplier:2.,control_altitude_km:controls,control_nodes:fitted.nodes.clone(),product_sigma:problem.products.iter().map(|p|p.sigma).collect(),nominal_fit:fitted,bootstrap_control_nodes:vec![],bootstrap_status:vec![],bootstrap_ne_m3:vec![vec![];ng],likelihood:"Joint signed real+imag lag likelihood with empirical block variances; off-diagonal covariance not used in the working objective; common block bootstrap retains lag/range correlation in conditional intervals".into(),forward_model:"Cubic B-splines for log Ne, log Ti, log Te, velocity, bounded H; Ne/Ti/Te/vi control spacing 15km below400km increasing linearly to150km at2000km; H-only control spacing doubled by retaining every second original breakpoint; H coefficients use h_control_altitude_km and first h_spline.count() H slots; native20us source cells integrated exactly in two10us subcells through 64-code whole/half-baud decoder, empirical voltage FIR, 1/range^2 and density-dependent spectral mass; H composition is described by h_transition and helium_layer when present; H spline metadata are then unused; normalized H controls occupy slots0,1, normalized He coordinates occupy He slots2,3,4; H identically zero below500km with C2 onset over500-530km; He zero only in legacy spline mode; lower molecular ions omitted and flagged; native-cell response extends beyond the fitted altitude domain with endpoint-constant extrapolation, boundary estimates flagged".into()};
     campaign::save(
         &out.join("joint-nominal").join(format!("{}.h5", job.id)),
@@ -1279,7 +1290,7 @@ pub fn report_shared(p: &Prepared, job: &Job, fitted: Fit) -> Result<Joint> {
             bootstrap_nodes: vec![],
         });
     }
-    let profile=Profile{brownian:crate::sanya::config::configured_model()?,response_model:None,schema:"syisr-ac-joint-spline-profile-v3".into(),job:job.clone(),exposure_s:exposure,cycles:dwells.iter().map(|d|d.cycles).sum(),screen_fraction:baseline.screen_fraction,calibration_gain:Some(gain),calibration_fractional_error:Some(gain_error),gates,bootstrap:"Stratified four-complete-code-cycle blocks, synchronized over all altitudes and lags; full joint nuisance refit in each draw; one common calibration perturbation per draw; conditional on spline spacing, H/O composition and receiver model".into(),source_dwells:job.dwells.clone(),altitude_edges_km:gategrid.iter().map(|g|g.lower_altitude_km).chain(std::iter::once(gategrid.last().unwrap().upper_altitude_km)).collect()};
+    let profile=Profile{brownian:crate::sanya::config::configured_model()?,response_model:None,schema:"syisr-ac-joint-spline-profile-v3".into(),job:job.clone(),exposure_s:exposure,cycles:dwells.iter().map(|d|d.cycles).sum(),screen_fraction:baseline.screen_fraction,calibration_gain:Some(gain),calibration_fractional_error:Some(gain_error),gates,bootstrap:format!("Stratified {}-complete-code-cycle blocks, synchronized over all altitudes and lags; full joint nuisance refit in each draw; one common calibration perturbation per draw; conditional on spline spacing, H/O composition and receiver model",block_cycles(dwells.iter().map(|d|d.cycles).sum())),source_dwells:job.dwells.clone(),altitude_edges_km:gategrid.iter().map(|g|g.lower_altitude_km).chain(std::iter::once(gategrid.last().unwrap().upper_altitude_km)).collect()};
     let result=Joint{h_transition:shape.as_deref().map(|s|crate::h_transition::Transition::new(s.clone(),[fitted.nodes[0].h_fraction,fitted.nodes[1].h_fraction])),helium_layer:shape.as_ref().map(|_|{let x=encode(&fitted.nodes);crate::h_transition::HeliumLayer::new([x[17],x[23],x[29]])}),profile,spline,h_spline,h_control_altitude_km:h_controls,h_smoothing_spacing_multiplier:2.,control_altitude_km:controls,control_nodes:fitted.nodes.clone(),product_sigma:problem.products.iter().map(|p|p.sigma).collect(),nominal_fit:fitted,bootstrap_control_nodes:vec![],bootstrap_status:vec![],bootstrap_ne_m3:vec![vec![];ng],likelihood:"Joint signed real+imag lag likelihood with empirical block variances; off-diagonal covariance not used in the working objective; common block bootstrap retains lag/range correlation in conditional intervals".into(),forward_model:"Cubic B-splines for log Ne, log Ti, log Te, velocity, bounded H; Ne/Ti/Te/vi control spacing 15km below400km increasing linearly to150km at2000km; H-only control spacing doubled by retaining every second original breakpoint; H coefficients use h_control_altitude_km and first h_spline.count() H slots; native20us source cells integrated exactly in two10us subcells through 64-code whole/half-baud decoder, empirical voltage FIR, 1/range^2 and density-dependent spectral mass; H composition is described by h_transition and helium_layer when present; H spline metadata are then unused; normalized H controls occupy slots0,1, normalized He coordinates occupy He slots2,3,4; H identically zero below500km with C2 onset over500-530km; He zero only in legacy spline mode; lower molecular ions omitted and flagged; native-cell response extends beyond the fitted altitude domain with endpoint-constant extrapolation, boundary estimates flagged".into()};
 
     let mut result = result;
