@@ -1,6 +1,6 @@
-//! memo111 PHASE_TABLE DECODED_DWELL JOINT_FITS_DIR EXAMPLE_JOB OUT_DIR
+//! memo114 PHASE_TABLE DECODED_DWELL JOINT_FITS_DIR EXAMPLE_JOB OUT_DIR
 //!
-//! Figures for HPLA Memo 111 (alternating-code full-profile inversion):
+//! Figures for HPLA Memo 114 (alternating-code full-profile inversion):
 //! response.{png,svg}  decoded range-lag response of the 64-code set at zero
 //!                     Doppler: ideal receiver and the filter inferred from the
 //!                     quiet-sample noise ACF of DECODED_DWELL;
@@ -9,7 +9,7 @@
 //! fit.{png,svg}       measured and predicted signed lag products of EXAMPLE_JOB;
 //! residuals.{png,svg} mean standardized residual versus lag over all profiles
 //!                     in JOINT_FITS_DIR (200-500 km gates), and fitted h50.
-//! memo111.h5 holds every plotted array. Provenance stays in this source and in
+//! memo114.h5 holds every plotted array. Provenance stays in this source and in
 //! the HDF5 attributes; nothing is printed on the figures.
 use anyhow::{ensure, Result};
 use num_complex::Complex64 as C;
@@ -29,10 +29,10 @@ fn f(v: &Value) -> f64 {
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    ensure!(a.len() == 6, "memo111 PHASE_TABLE DECODED_DWELL JOINT_FITS_DIR EXAMPLE_JOB OUT_DIR");
+    ensure!(a.len() == 6, "memo114 PHASE_TABLE DECODED_DWELL JOINT_FITS_DIR EXAMPLE_JOB OUT_DIR");
     let out = Path::new(&a[5]);
     std::fs::create_dir_all(out)?;
-    let h5 = hdf5::File::create(out.join("memo111.h5"))?;
+    let h5 = hdf5::File::create(out.join("memo114.h5"))?;
     let put = |name: &str, v: &[f64], shape: &[usize]| -> Result<()> {
         h5.new_dataset::<f64>().shape(shape.to_vec()).create(name)?.write_raw(v)?;
         Ok(())
@@ -44,7 +44,7 @@ fn main() -> Result<()> {
             .write_scalar(&text.parse::<hdf5::types::VarLenUnicode>()?)?;
         Ok(())
     };
-    note("HPLA Memo 111 figure data, written by isr_analysis/syisr/plots/src/bin/memo111.rs. response: zero-Doppler decoded range-lag response of the 64x32 strong alternating-code table, [ideal single-tap receiver | filter inferred from the dwell noise ACF, lag 1..62, source offset -40..40 native cells]. geometry: zenith gates with 171 us receiver delay and 1400 km ceiling, coarse-topside cubic spline breakpoints. fit/residuals: syisr_joint nominal fits.")?;
+    note("HPLA Memo 114 figure data, written by isr_analysis/syisr/plots/src/bin/memo114.rs. response: zero-Doppler decoded range-lag response of the 64x32 strong alternating-code table, [ideal single-tap receiver | filter inferred from the dwell noise ACF, lag 1..62, source offset -40..40 native cells]. geometry: zenith gates with 171 us receiver delay and 1400 km ceiling, coarse-topside cubic spline breakpoints. fit/residuals: syisr_joint nominal fits.")?;
 
     // ---------------------------------------------------------------- response
     // Ideal single-tap receiver and the 21-tap filter that the inversion infers
