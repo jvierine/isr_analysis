@@ -341,7 +341,7 @@ Not yet established:
 - **Composition shape.** He⁺ is fixed at zero, and a single transition
   shape is assumed.
 
-Plots that look smooth are not evidence of validation. HPLA Memo 111
+Plots that look smooth are not evidence of validation. HPLA Memo 114
 describes the method in full. Memos 57 and 58 derive the corresponding
 long-pulse inversion, Memo 59 gives the gated AC fits, and Memos 71 and 75
 use this inversion for composition and velocity.
