@@ -1,0 +1,4 @@
+//! Fixed Rustplotlib axes for reproducible scientific movie frames.
+use anyhow::Result;use rustplotlib::*;use std::path::Path;
+#[path="../storm.rs"]mod storm;
+fn main()->Result<()>{let a:Vec<_>=std::env::args().collect();let out=Path::new(&a[1]);std::fs::create_dir_all(out)?;let mut f=Figure::new(IntendedUse::ArticleWide);f.width_mm=203.2;f.tight_export=false;f.height_mm=152.4;f.raster_dpi=240.;f.font_pt=11.;f.latex.font_pt=11.;f.latex.cache=out.join("latex-cache");let scale=f.scale(Scale::new([0.,1.],Normalization::Linear,storm::palette()?)?);let mut axes=Axes::new([-1000.,1000.],[-400.,900.],"Cross-field east (km)","Cross-field upward (km)");axes.xticks=vec![-1000.,-500.,0.,500.,1000.];axes.yticks=vec![-400.,0.,400.,800.];f.panels.push(Panel::new(Rect::new(25.4,25.4,152.4,99.06),axes));f.colorbars.push(Colorbar::new(Rect::new(181.,25.4,3.,99.06),scale,"Relative echo",vec![0.,0.5,1.]));f.save(out.join("movie_axes.png"))?;Ok(())}
