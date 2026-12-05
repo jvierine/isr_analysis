@@ -33,6 +33,8 @@ binaries() { local o=$1; shift; mkdir -p "$o/bin"
 # fitted. Such failures leave the day complete; any other failure does not.
 shared_run() {
   local o=$1 maxiter=$2 f rest
+  # Finished windows are skipped; failure records of earlier attempts are stale.
+  rm -f "$o"/failures/*.txt
   bash operations/ac_shared_slurm.sh "$R/$d-v3all" "$o" "$maxiter" && return 0
   # Only a run that ended with failed windows, each with a failure record.
   local n; n=$(ls "$o"/failures/*.txt 2>/dev/null | wc -l)
