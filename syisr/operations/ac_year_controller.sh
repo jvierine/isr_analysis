@@ -1,0 +1,121 @@
+#!/bin/bash
+# Usage: ac_year_controller.sh CONFIG   (normally as a Slurm job; see below)
+#
+# Idempotent controller for a year-long alternating-code analysis on one
+# node. Each pass reads the completion markers of every day in DAYS_FILE
+# (one YYYYMMDD per line), submits the next stage of the earliest days
+# through ac_year_stage.sh within per-stage limits, writes status.txt and
+# resubmits itself to run again after PERIOD. Stage order per day:
+#   fit -> shared -> cov
+#                 -> visit (needs shared of the day and of its listed
+#                           calendar neighbours, for the H+ time spline)
+# and a monthly export once every listed day of a month is finished.
+# A stage that fails is retried up to MAX_ATTEMPTS times and then
+# recorded in failed.txt; days after it continue. Touch YEAR_ROOT/STOP to
+# end the self-resubmission.
+#
+# CONFIG (shell syntax, kept beside the run rather than in the repository)
+# defines YEAR_ROOT RAW_ROOT L2_DIR DAYS_FILE BIN PYTHON SLURM_BIN WORKSPACE
+# NODE and optionally PARTITION MAX_FIT MAX_SHARED MAX_COV MAX_VISIT
+# LOOKAHEAD MAX_ATTEMPTS PERIOD. Requires YEAR_ROOT/references/COMPLETE.
+set -uo pipefail   # no -e: a pass continues past individual failures
+config=$(readlink -f "${1:?config}")
+source "$config"
+R=$YEAR_ROOT S=$SLURM_BIN
+: "${PARTITION:=node}" "${MAX_FIT:=2}" "${MAX_SHARED:=2}" "${MAX_COV:=1}" "${MAX_VISIT:=2}"
+: "${LOOKAHEAD:=6}" "${MAX_ATTEMPTS:=3}" "${PERIOD:=15}"
+mkdir -p "$R/logs" "$R/state"
+exec 9>"$R/controller.lock"
+flock -n 9 || { echo "controller already running"; exit 0; }
+resubmit() {
+  [ -f "$R/STOP" ] && return
+  [ -n "$("$S/squeue" -h -u "$USER" -n y25ctl -t PD -o %i)" ] && return
+  "$S/sbatch" --parsable -p "$PARTITION" -w "$NODE" -J y25ctl --dependency=singleton --begin=now+${PERIOD}minutes \
+    -n1 -c1 --mem=2G -o "$R/logs/controller-%j.out" "$WORKSPACE/operations/ac_year_controller.sh" "$config" >/dev/null
+}
+# Resubmit even when a pass stops on an error, so the chain never ends silently.
+trap resubmit EXIT
+cd "$WORKSPACE"
+# Jobs submitted from the controller's own allocation must not inherit it.
+unset $(compgen -v SLURM_)
+mapfile -t days < <(grep -E '^[0-9]{8}$' "$DAYS_FILE")
+declare -A listed
+for d in "${days[@]}"; do listed[$d]=1; done
+queued=$("$S/squeue" -h -u "$USER" -o %j)
+inq() { grep -qx "$1" <<<"$queued"; }
+nq() { grep -c "^y25$1-" <<<"$queued" || true; }
+done_() { case $1 in
+  fit) [ -f "$R/$2-v3all/COMPLETE" ];; shared) [ -f "$R/$2-v3shared/COMPLETE" ];;
+  cov) [ -f "$R/$2-v3shared-cov/COMPLETE" ];; visit) [ -f "$R/$2-v3allvisit-joint/COMPLETE" ];;
+  export) [ -f "$R/exports/$2.COMPLETE" ];; esac; }
+attempts() { cat "$R/state/$2.$1" 2>/dev/null || echo 0; }
+gave_up() { ! done_ "$1" "$2" && ! inq "y25$1-$2" && [ "$(attempts "$1" "$2")" -ge "$MAX_ATTEMPTS" ]; }
+# Stage finished, or abandoned after MAX_ATTEMPTS: later work no longer waits for it.
+settled() { done_ "$1" "$2" || gave_up "$1" "$2"; }
+# Nothing more will run for the day.
+finished() { gave_up fit "$1" || gave_up shared "$1" || { settled visit "$1" && settled cov "$1"; }; }
+submit() { # stage key sbatch-resources...
+  local stage=$1 key=$2; shift 2
+  local n; n=$(attempts "$stage" "$key")
+  echo $((n + 1)) >"$R/state/$key.$stage"
+  local id; id=$("$S/sbatch" --parsable --export=ALL -p "$PARTITION" -w "$NODE" -J "y25$stage-$key" \
+    -o "$R/logs/$stage-$key-%j.out" "$@" operations/ac_year_stage.sh "$config" "$stage" "$key")
+  echo "$(date -u +%FT%TZ) submit $stage $key job $id attempt $((n + 1))" >>"$R/logs/controller-submissions.log"
+  queued="$queued"$'\n'"y25$stage-$key"
+}
+eligible() { # stage day: prerequisites met, not finished, not queued, attempts left
+  local s=$1 d=$2
+  done_ "$s" "$d" && return 1
+  inq "y25$s-$d" && return 1
+  [ "$(attempts "$s" "$d")" -ge "$MAX_ATTEMPTS" ] && return 1
+  case $s in
+    fit) return 0;;
+    shared) done_ fit "$d";;
+    cov) done_ shared "$d";;
+    visit)
+      done_ shared "$d" || return 1
+      local x
+      for x in $(date -u -d "$d -1 day" +%Y%m%d) $(date -u -d "$d 1 day" +%Y%m%d); do
+        [ -n "${listed[$x]:-}" ] && ! settled shared "$x" && return 1
+      done
+      return 0;;
+  esac
+}
+[ -f "$R/references/COMPLETE" ] || echo "waiting for IRI references"
+if [ -f "$R/references/COMPLETE" ]; then
+  # Latest stages first so that started days finish before new ones begin.
+  for d in "${days[@]}"; do [ "$(nq visit)" -lt "$MAX_VISIT" ] || break
+    eligible visit "$d" && submit visit "$d" --ntasks=32 --cpus-per-task=2 --mem=60G; done
+  for d in "${days[@]}"; do [ "$(nq cov)" -lt "$MAX_COV" ] || break
+    eligible cov "$d" && submit cov "$d" --ntasks=12 --cpus-per-task=4 --mem=72G --nice=50; done
+  for d in "${days[@]}"; do [ "$(nq shared)" -lt "$MAX_SHARED" ] || break
+    eligible shared "$d" && submit shared "$d" --ntasks=16 --cpus-per-task=4 --mem=100G --nice=100; done
+  # Fitted days still waiting for their visit fits bound how far fits run ahead.
+  ahead=0
+  for d in "${days[@]}"; do done_ fit "$d" && ! finished "$d" && ahead=$((ahead + 1)); done
+  for d in "${days[@]}"; do
+    [ "$(nq fit)" -lt "$MAX_FIT" ] && [ $((ahead + $(nq fit))) -lt "$LOOKAHEAD" ] || break
+    eligible fit "$d" && submit fit "$d" --ntasks=48 --cpus-per-task=1 --mem=48G --nice=200
+  done
+  for m in $(printf '%s\n' "${days[@]}" | cut -c1-6 | sort -u); do
+    all=1
+    for d in "${days[@]}"; do
+      [ "${d:0:6}" = "$m" ] || continue
+      finished "$d" || all=0
+    done
+    [ $all = 1 ] && ! done_ export "$m" && ! inq "y25export-$m" && [ "$(attempts export "$m")" -lt "$MAX_ATTEMPTS" ] \
+      && submit export "$m" -n1 -c4 --mem=32G
+  done
+fi
+# Status summary.
+{
+  echo "updated $(date -u +%FT%TZ)  days ${#days[@]}"
+  for s in fit shared cov visit; do
+    c=0 f=0; for d in "${days[@]}"; do done_ $s "$d" && c=$((c + 1)); gave_up $s "$d" && f=$((f + 1)); done
+    echo "$s complete $c failed $f queued $(nq $s)"
+  done
+  echo "exports $(ls "$R"/exports/*.COMPLETE 2>/dev/null | wc -l)"
+} >"$R/status.txt"
+: >"$R/failed.txt"
+for d in "${days[@]}"; do for s in fit shared cov visit; do gave_up $s "$d" && echo "$s $d" >>"$R/failed.txt"; done; done
+cat "$R/status.txt"
