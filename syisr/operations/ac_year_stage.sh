@@ -24,6 +24,28 @@ export SRUN=$SLURM_BIN/srun SYISR_RANGE_DELAY_US=171 SYISR_MAX_ALTITUDE_KM=1400 
 unset SYISR_GAIN_TABLE
 cd "$WORKSPACE"
 day_shift() { date -u -d "$1 $2 day" +%Y%m%d; }
+# Current binaries into a stage directory (a retry must not keep stale ones).
+binaries() { local o=$1; shift; mkdir -p "$o/bin"
+  for b in "$@"; do cp "$BIN/$b" "$o/bin/.$b.new" && mv -f "$o/bin/.$b.new" "$o/bin/$b"; done; }
+# Shared windows whose every beam has too few code cycles or no supported
+# electron response (partial windows at the ends of a recording) cannot be
+# fitted. Such failures leave the day complete; any other failure does not.
+shared_run() {
+  local o=$1 maxiter=$2 f rest
+  bash operations/ac_shared_slurm.sh "$R/$d-v3all" "$o" "$maxiter" && return 0
+  # Only a run that ended with failed windows, each with a failure record.
+  local n; n=$(ls "$o"/failures/*.txt 2>/dev/null | wc -l)
+  [ "$n" -gt 0 ] || return 1
+  [ "$(awk '/^Error: [0-9]+ shared windows failed$/ {s += $2} END {print s + 0}' "$o/logs/shared.log")" -eq "$n" ] || return 1
+  [ "$(grep -c '^Error: ' "$o/logs/shared.log")" -eq "$(grep -c '^Error: [0-9]* shared windows failed$' "$o/logs/shared.log")" ] || return 1
+  for f in "$o"/failures/*.txt; do
+    rest=$(sed -e 's/"reason": String("insufficient code-cycle blocks for profile")//g' \
+      -e 's/"reason": String("collisionless electron response is not validated[^"]*")//g' "$f")
+    case $rest in "no supported beams:"*) case $rest in *'"reason"'*) return 1 ;; esac ;; *) return 1 ;; esac
+  done
+  ls "$o"/failures/*.txt >"$o/logs/unfittable-windows.txt"
+  touch "$o/COMPLETE"
+}
 case $stage in
 fit)
   l2=$(ls "$L2_DIR"/*_DAY_"$d"000000_*_AC_*.h5 | head -1)
@@ -34,7 +56,7 @@ fit)
     "$BIN/syisr_ac" index "$R/raw/$d" "$WORKSPACE/m32-reference.bc" "$l2" "$R/$d" >"$R/$d/index.log" 2>&1
   fi
   [ -f "$o/campaign.h5" ] || "$BIN/syisr_ac" rejob "$R/$d" "$o" _az keep
-  cp -n "$BIN"/syisr_ac "$BIN"/syisr-progress-plot "$o/bin/"
+  binaries "$o" syisr_ac syisr-progress-plot
   ln -sfn "$R/references" "$o/references"
   env | grep ^SYISR_ >"$o/logs/environment.txt"
   echo "$l2" >"$o/logs/l2-file.txt"
@@ -42,15 +64,15 @@ fit)
   ;;
 shared)
   o=$R/$d-v3shared
-  mkdir -p "$o/bin"; cp -n "$BIN/syisr_shared" "$o/bin/"
+  binaries "$o" syisr_shared
   export SYISR_FIX_HELIUM_ZERO=1
-  exec bash operations/ac_shared_slurm.sh "$R/$d-v3all" "$o" 200
+  shared_run "$o" 200
   ;;
 cov)
   o=$R/$d-v3shared-cov
-  mkdir -p "$o/bin"; cp -n "$BIN/syisr_shared" "$o/bin/"
+  binaries "$o" syisr_shared
   export SYISR_FIX_HELIUM_ZERO=1 SYISR_SHARED_COVARIANCE_ONLY=1 SYISR_JOINT_SEED_ROOT=$R/$d-v3shared/joint-fits
-  exec bash operations/ac_shared_slurm.sh "$R/$d-v3all" "$o" 1
+  shared_run "$o" 1
   ;;
 visit)
   v=$R/$d-v3allvisit o=$R/$d-v3allvisit-joint
@@ -62,7 +84,7 @@ visit)
   done
   mkdir -p "$R/splines" "$o/bin"
   "$BIN/shared_h_spline" "$R/splines/$d.h5" "${roots[@]}" >"$R/splines/$d.log" 2>&1
-  cp -n "$BIN/syisr_joint" "$BIN/syisr_ac" "$o/bin/"
+  binaries "$o" syisr_joint syisr_ac
   export SYISR_FIX_HELIUM_ZERO=1 SYISR_H_SPLINE=$R/splines/$d.h5 SYISR_BASELINE_ROOT=$R/$d-v3all \
     SYISR_JOINT_SEED_ROOT=$R/$d-v3shared/joint-fits
   bash operations/ac_joint_slurm.sh "$v" "$o" 0 all
