@@ -19,6 +19,10 @@ fn axes(lat: f64, lon: f64) -> [V<f64>; 3] {
     ]
 }
 pub fn geometry(z: f64, az: f64, el: f64) -> Result<Geometry> {
+    geometry_at_epoch(2025.76, z, az, el)
+}
+/// As `geometry`, with the IGRF14 field evaluated at a chosen decimal-year epoch.
+pub fn geometry_at_epoch(epoch: f64, z: f64, az: f64, el: f64) -> Result<Geometry> {
     let (lat, lon) = (18.3492_f64.to_radians(), 109.6222_f64.to_radians());
     let [east, north, up] = axes(lat, lon);
     let (a, e) = (az.to_radians(), el.to_radians());
@@ -28,7 +32,7 @@ pub fn geometry(z: f64, az: f64, el: f64) -> Result<Geometry> {
     let plat = (pos.z / pos.norm()).asin();
     let plon = pos.y.atan2(pos.x);
     let enu = axes(plat, plon);
-    let b = crate::geomagnetic::igrf14(2025.76, plat.to_degrees(), plon.to_degrees(), z)?;
+    let b = crate::geomagnetic::igrf14(epoch, plat.to_degrees(), plon.to_degrees(), z)?;
     let bv = V::new(b[1], b[0], -b[2]).normalize();
     let me = V::new(bv.y, -bv.x, 0.).normalize();
     let mm = me.cross(&bv).normalize();
