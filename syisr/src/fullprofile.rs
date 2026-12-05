@@ -584,6 +584,10 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
             terms,
         });
     }
+    ensure!(
+        baseline.gates.iter().any(|g| g.node.is_some() && g.ne_m3.is_some()),
+        "baseline gated fit has no fitted gates"
+    );
     let initial: Vec<_> = controls
         .iter()
         .map(|z| {

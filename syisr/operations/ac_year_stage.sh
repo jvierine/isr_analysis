@@ -27,8 +27,9 @@ day_shift() { date -u -d "$1 $2 day" +%Y%m%d; }
 # Current binaries into a stage directory (a retry must not keep stale ones).
 binaries() { local o=$1; shift; mkdir -p "$o/bin"
   for b in "$@"; do cp "$BIN/$b" "$o/bin/.$b.new" && mv -f "$o/bin/.$b.new" "$o/bin/$b"; done; }
-# Shared windows whose every beam has too few code cycles or no supported
-# electron response (partial windows at the ends of a recording) cannot be
+# Shared windows whose every beam has too few code cycles, no fitted gated
+# baseline or no supported electron response (partial windows at the ends
+# of a recording) cannot be
 # fitted. Such failures leave the day complete; any other failure does not.
 shared_run() {
   local o=$1 maxiter=$2 f rest
@@ -40,7 +41,8 @@ shared_run() {
   [ "$(grep -c '^Error: ' "$o/logs/shared.log")" -eq "$(grep -c '^Error: [0-9]* shared windows failed$' "$o/logs/shared.log")" ] || return 1
   for f in "$o"/failures/*.txt; do
     rest=$(sed -e 's/"reason": String("insufficient code-cycle blocks for profile")//g' \
-      -e 's/"reason": String("collisionless electron response is not validated[^"]*")//g' "$f")
+      -e 's/"reason": String("collisionless electron response is not validated[^"]*")//g' \
+      -e 's/"reason": String("baseline gated fit has no fitted gates")//g' "$f")
     case $rest in "no supported beams:"*) case $rest in *'"reason"'*) return 1 ;; esac ;; *) return 1 ;; esac
   done
   ls "$o"/failures/*.txt >"$o/logs/unfittable-windows.txt"
