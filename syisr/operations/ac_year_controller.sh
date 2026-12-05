@@ -30,7 +30,7 @@ flock -n 9 || { echo "controller already running"; exit 0; }
 resubmit() {
   [ -f "$R/STOP" ] && return
   [ -n "$("$S/squeue" -h -u "$USER" -n y25ctl -t PD -o %i)" ] && return
-  "$S/sbatch" --parsable -p "$PARTITION" -w "$NODE" -J y25ctl --dependency=singleton --begin=now+${PERIOD}minutes \
+  "$S/sbatch" --parsable -p "$PARTITION" -N1 -w "$NODE" -J y25ctl --dependency=singleton --begin=now+${PERIOD}minutes \
     -n1 -c1 --mem=2G -o "$R/logs/controller-%j.out" "$WORKSPACE/operations/ac_year_controller.sh" "$config" >/dev/null
 }
 # Resubmit even when a pass stops on an error, so the chain never ends silently.
@@ -58,7 +58,7 @@ submit() { # stage key sbatch-resources...
   local stage=$1 key=$2; shift 2
   local n; n=$(attempts "$stage" "$key")
   echo $((n + 1)) >"$R/state/$key.$stage"
-  local id; id=$("$S/sbatch" --parsable --export=ALL -p "$PARTITION" -w "$NODE" -J "y25$stage-$key" \
+  local id; id=$("$S/sbatch" --parsable --export=ALL -p "$PARTITION" -N1 -w "$NODE" -J "y25$stage-$key" \
     -o "$R/logs/$stage-$key-%j.out" "$@" operations/ac_year_stage.sh "$config" "$stage" "$key")
   echo "$(date -u +%FT%TZ) submit $stage $key job $id attempt $((n + 1))" >>"$R/logs/controller-submissions.log"
   queued="$queued"$'\n'"y25$stage-$key"
