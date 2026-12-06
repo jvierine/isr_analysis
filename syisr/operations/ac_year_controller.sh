@@ -12,7 +12,8 @@
 # and a monthly export once every listed day of a month is finished.
 # A stage that fails is retried up to MAX_ATTEMPTS times and then
 # recorded in failed.txt; days after it continue. Touch YEAR_ROOT/STOP to
-# end the self-resubmission.
+# end the self-resubmission; touch YEAR_ROOT/PAUSE_<stage> to stop new
+# submissions of that stage only.
 #
 # CONFIG (shell syntax, kept beside the run rather than in the repository)
 # defines YEAR_ROOT RAW_ROOT L2_DIR DAYS_FILE BIN PYTHON SLURM_BIN WORKSPACE
@@ -65,6 +66,7 @@ submit() { # stage key sbatch-resources...
 }
 eligible() { # stage day: prerequisites met, not finished, not queued, attempts left
   local s=$1 d=$2
+  [ -f "$R/PAUSE_$s" ] && return 1
   done_ "$s" "$d" && return 1
   inq "y25$s-$d" && return 1
   [ "$(attempts "$s" "$d")" -ge "$MAX_ATTEMPTS" ] && return 1
