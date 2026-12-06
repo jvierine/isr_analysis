@@ -89,7 +89,7 @@ if [ -f "$R/references/COMPLETE" ]; then
   for d in "${days[@]}"; do [ "$(nq cov)" -lt "$MAX_COV" ] || break
     eligible cov "$d" && submit cov "$d" --ntasks=12 --cpus-per-task=4 --mem=72G --nice=50; done
   for d in "${days[@]}"; do [ "$(nq shared)" -lt "$MAX_SHARED" ] || break
-    eligible shared "$d" && submit shared "$d" --ntasks=16 --cpus-per-task=4 --mem=100G --nice=100; done
+    eligible shared "$d" && submit shared "$d" --ntasks=24 --cpus-per-task=2 --mem=100G --nice=100; done
   # Fitted days still waiting for their visit fits bound how far fits run ahead.
   ahead=0
   for d in "${days[@]}"; do done_ fit "$d" && ! finished "$d" && ahead=$((ahead + 1)); done
