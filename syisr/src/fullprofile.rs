@@ -205,6 +205,84 @@ impl Rng {
     }
 }
 
+/// Robust median and 1.4826 MAD.
+fn median_mad(v: &mut [f64]) -> (f64, f64) {
+    v.sort_by(|a, b| a.total_cmp(b));
+    let med = v[v.len() / 2];
+    let mut d: Vec<f64> = v.iter().map(|x| (x - med).abs()).collect();
+    d.sort_by(|a, b| a.total_cmp(b));
+    (med, 1.4826 * d[d.len() / 2])
+}
+
+/// Coherent echoes (space debris, satellites) that the voltage screen missed.
+/// Per gate, the zero-lag power and the mean magnitude of lags 4-31 of each
+/// code cycle are compared with their median over the dwell's valid cycles.
+/// A cycle exceeding the median by more than SYISR_ECHO_SCREEN_SIGMA (default
+/// 6) robust standard deviations in either statistic is an echo; the cycle is
+/// invalidated at every gate within 100 km in range of a flagged gate (the
+/// span of a decoded hard target over the 640 us code). Incoherent scatter
+/// varies smoothly between cycles, so it does not trigger. Disabled with
+/// SYISR_ECHO_SCREEN_SIGMA=0. Returns the number of cycle-gate products
+/// invalidated.
+fn screen_cycle_echoes(d: &mut ProductDwell) -> usize {
+    let threshold: f64 = std::env::var("SYISR_ECHO_SCREEN_SIGMA")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6.);
+    if threshold <= 0. || d.cycles < 6 {
+        return 0;
+    }
+    let ng = d.heights.len();
+    let m = ng * NL;
+    let mut hit = vec![vec![]; d.cycles];
+    for g in 0..ng {
+        for stat in 0..2 {
+            let value = |cy: usize| -> Option<f64> {
+                let base = cy * m + g * NL;
+                if stat == 0 {
+                    d.valid[base].then(|| d.values[base][0])
+                } else {
+                    let lags: Vec<f64> = (4..32.min(NL))
+                        .filter(|l| d.valid[base + l])
+                        .map(|l| d.values[base + l][0].hypot(d.values[base + l][1]))
+                        .collect();
+                    (lags.len() >= 8).then(|| lags.iter().sum::<f64>() / lags.len() as f64)
+                }
+            };
+            let xs: Vec<(usize, f64)> = (0..d.cycles).filter_map(|cy| value(cy).map(|v| (cy, v))).collect();
+            if xs.len() < 6 {
+                continue;
+            }
+            let (med, mad) = median_mad(&mut xs.iter().map(|x| x.1).collect::<Vec<_>>());
+            if !(mad > 0.) {
+                continue;
+            }
+            for (cy, v) in xs {
+                if (v - med) / mad > threshold {
+                    hit[cy].push(g);
+                }
+            }
+        }
+    }
+    let mut removed = 0;
+    for (cy, gates) in hit.iter().enumerate() {
+        for &g in gates {
+            for h in 0..ng {
+                if (d.ranges[h] - d.ranges[g]).abs() <= 100. {
+                    for l in 0..NL {
+                        let k = cy * m + h * NL + l;
+                        if d.valid[k] {
+                            d.valid[k] = false;
+                            removed += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    removed
+}
+
 /// Prepared data likelihood, reused unchanged by single- and shared-composition fits.
 pub struct Prepared {
     pub shape: Option<Arc<crate::h_transition::Shape>>,
@@ -361,13 +439,17 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
         }
     }
     };
-    let dwells: Vec<ProductDwell> = job
+    let mut dwells: Vec<ProductDwell> = job
         .dwells
         .iter()
         .map(|d| campaign::load(&root.join("decoded").join(format!("{d:06}.h5"))))
         .collect::<Result<_>>()?;
     let ng = dwells[0].heights.len();
     let m = ng * NL;
+    let screened: usize = dwells.iter_mut().map(screen_cycle_echoes).sum();
+    if screened > 0 {
+        eprintln!("JOINT {} cycle echo screen removed {screened} cycle-gate products", job.id);
+    }
     ensure!(
         dwells
             .iter()
@@ -671,14 +753,18 @@ pub fn prepare(_c: &Campaign, job: &Job, root: &Path, codes: &[Vec<f64>]) -> Res
         fixed.push((10, q[1]));
     }
 
-    // Optional Ti smoothness: second differences of log Ti between adjacent
-    // spline controls with standard deviation SYISR_TI_ROUGHNESS (e.g. 0.03).
+    // Optional smoothness: second differences of log Ne, log Ti and log Te
+    // between adjacent spline controls, with standard deviations
+    // SYISR_NE_ROUGHNESS, SYISR_TI_ROUGHNESS and SYISR_TE_ROUGHNESS (e.g.
+    // 0.3, 0.03). The Ne term suppresses the knot-to-knot alternation that
+    // the alternating-code lag products constrain only weakly.
     let mut coordinate_priors = vec![];
-    if let Some(sigma) = std::env::var("SYISR_TI_ROUGHNESS").ok().map(|v| v.parse::<f64>().expect("numeric Ti roughness")) {
-        ensure!(sigma > 0. && sigma.is_finite(), "Ti roughness must be positive");
+    for (name, slot) in [("SYISR_NE_ROUGHNESS", 0), ("SYISR_TI_ROUGHNESS", 1), ("SYISR_TE_ROUGHNESS", 2)] {
+        let Some(sigma) = std::env::var(name).ok().map(|v| v.parse::<f64>().unwrap_or(f64::NAN)) else { continue };
+        ensure!(sigma > 0. && sigma.is_finite(), "{name} must be a positive number");
         for k in 1..controls.len().saturating_sub(1) {
             coordinate_priors.push(crate::coupled::CoordinatePrior {
-                coefficients: vec![(6 * (k - 1) + 1, 1.), (6 * k + 1, -2.), (6 * (k + 1) + 1, 1.)],
+                coefficients: vec![(6 * (k - 1) + slot, 1.), (6 * k + slot, -2.), (6 * (k + 1) + slot, 1.)],
                 mean: 0.,
                 sigma,
                 // Large pseudo-Huber scale: Gaussian in practice (shared solver).
