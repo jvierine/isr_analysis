@@ -132,34 +132,37 @@ fn main() -> Result<()> {
             let alt: Vec<_> = (600..=1300).step_by(100).map(|z| z as f64).collect();
             let mut neighbors = vec![];
             if let Some(previous) = previous {
-                for n in [
-                    wi.checked_sub(1),
-                    if wi + 1 < times.len() {
-                        Some(wi + 1)
-                    } else {
-                        None
-                    },
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    let path = previous
-                        .join("shared-windows")
-                        .join(format!("{}.h5", times[n]));
-                    // A neighbouring window the previous sweep could not fit
-                    // (no supported beam) adds no temporal term.
+                // H+ fraction profile of window index i in the previous sweep;
+                // None where that sweep has no fit (no supported beam).
+                let profile = |i: usize| -> Result<Option<Vec<f64>>> {
+                    let path = previous.join("shared-windows").join(format!("{}.h5", times[i]));
                     if !path.exists() {
-                        continue;
+                        return Ok(None);
                     }
                     let v: serde_json::Value = campaign::load(&path)?;
                     let tr: Transition = serde_json::from_value(v["h_transition"].clone())?;
-                    neighbors.push(TimeNeighbor {
-                        separation_s: (time - times[n]) as f64,
-                        h_fraction: alt
-                            .iter()
-                            .map(|&z| tr.shape.evaluate(z, tr.normalized_parameters).0)
-                            .collect(),
-                    });
+                    Ok(Some(alt.iter().map(|&z| tr.shape.evaluate(z, tr.normalized_parameters).0).collect()))
+                };
+                // Each neighbour enters as the per-altitude median of itself and
+                // its own two neighbours in the previous sweep. A single window
+                // stuck in another H+ minimum (this one or a neighbour) then
+                // neither pulls the prior nor makes adjacent windows alternate.
+                for n in [wi.checked_sub(1), (wi + 1 < times.len()).then_some(wi + 1)].into_iter().flatten() {
+                    let Some(own) = profile(n)? else { continue };
+                    let mut set = vec![own];
+                    for k in [n.checked_sub(1), (n + 1 < times.len()).then_some(n + 1)].into_iter().flatten() {
+                        if let Some(p) = profile(k)? {
+                            set.push(p);
+                        }
+                    }
+                    let h_fraction = (0..alt.len())
+                        .map(|i| {
+                            let mut v: Vec<f64> = set.iter().map(|p| p[i]).collect();
+                            v.sort_by(|a, b| a.total_cmp(b));
+                            if v.len() % 2 == 1 { v[v.len() / 2] } else { 0.5 * (v[v.len() / 2 - 1] + v[v.len() / 2]) }
+                        })
+                        .collect();
+                    neighbors.push(TimeNeighbor { separation_s: (time - times[n]) as f64, h_fraction });
                 }
             }
             let temporal = Temporal {

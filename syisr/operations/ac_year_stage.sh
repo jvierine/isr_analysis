@@ -12,8 +12,11 @@
 #   visit   H+ spline from the day and its neighbours, then per-visit
 #           (L2 resolution) full-profile fits          (ac_joint_slurm.sh)
 #   export  monthly 30 min and L2-resolution exports with uncertainties
-# The settings are those of the June 2025 storm analysis, with one change:
-# no constant per-beam gain table. Every profile keeps the density gain of
+# The settings are those of the June 2025 storm analysis, with these changes:
+# a log Ne roughness prior (SYISR_NE_ROUGHNESS=0.3, against knot-to-knot
+# density alternation in short visits), the per-cycle coherent echo screen
+# (default on), the smooth second 30 min sweep, and no constant per-beam gain
+# table. Every profile keeps the density gain of
 # its own match to the official L2 profile (300-450 km), and neighbouring
 # fits of the same beam within +-1 h when that match fails.
 # CONFIG defines YEAR_ROOT RAW_ROOT L2_DIR BIN PYTHON SLURM_BIN WORKSPACE.
@@ -23,7 +26,7 @@ stage=${2:?stage}
 d=${3:?day or month}
 R=$YEAR_ROOT
 export SRUN=$SLURM_BIN/srun SYISR_RANGE_DELAY_US=171 SYISR_MAX_ALTITUDE_KM=1400 SYISR_H_MODEL=iri_sigmoid \
-  SYISR_NO_HELIUM=1 SYISR_TI_ROUGHNESS=0.03 SYISR_SPLINE_TOPSIDE=coarse SYISR_CLUTTER_MARGIN=2
+  SYISR_NO_HELIUM=1 SYISR_TI_ROUGHNESS=0.03 SYISR_NE_ROUGHNESS=0.3 SYISR_SPLINE_TOPSIDE=coarse SYISR_CLUTTER_MARGIN=2
 unset SYISR_GAIN_TABLE
 cd "$WORKSPACE"
 day_shift() { date -u -d "$1 $2 day" +%Y%m%d; }
