@@ -146,11 +146,11 @@ fn main() -> Result<()> {
                     let path = previous
                         .join("shared-windows")
                         .join(format!("{}.h5", times[n]));
-                    ensure!(
-                        path.exists(),
-                        "previous sweep is incomplete at {}",
-                        times[n]
-                    );
+                    // A neighbouring window the previous sweep could not fit
+                    // (no supported beam) adds no temporal term.
+                    if !path.exists() {
+                        continue;
+                    }
                     let v: serde_json::Value = campaign::load(&path)?;
                     let tr: Transition = serde_json::from_value(v["h_transition"].clone())?;
                     neighbors.push(TimeNeighbor {
@@ -290,7 +290,7 @@ fn main() -> Result<()> {
             }
             let solver=if std::env::var_os("SYISR_LBFGS").is_some(){sharedcomposition::solve_lbfgs}else{sharedcomposition::solve_checkpointed};
             let optimize_started=std::time::Instant::now();
-            let solution = solver(
+            let mut solution = solver(
                 &problems,
                 &initial,
                 shape.clone(),
@@ -298,6 +298,62 @@ fn main() -> Result<()> {
                 maxiter,
                 Some(&out.join("checkpoints").join(format!("{time}.h5"))),
             )?;
+            // The H+ transition has separate local minima (for example no H+
+            // at all against H+-dominated neighbours). With a previous sweep,
+            // a window whose start departs from the mean of its neighbouring
+            // H+ fraction profiles by more than 0.2 at any of the prior
+            // altitudes is also solved from the transition (of this window's
+            // shape) closest to that mean; the lower total objective (robust
+            // data plus temporal) is kept.
+            if !temporal.neighbors.is_empty() {
+                let na = temporal.altitude_km.len();
+                let mean: Vec<f64> = (0..na)
+                    .map(|i| temporal.neighbors.iter().map(|n| n.h_fraction[i]).sum::<f64>() / temporal.neighbors.len() as f64)
+                    .collect();
+                let profile = |q: [f64; 2]| -> Vec<f64> { temporal.altitude_km.iter().map(|&z| shape.evaluate(z, q).0).collect() };
+                let qa = [initial[reference][0].h_fraction, initial[reference][1].h_fraction];
+                let qs = [solution.shared[0], solution.shared[1]];
+                let departure = |q: [f64; 2]| profile(q).iter().zip(&mean).map(|(a, b)| (a - b).abs()).fold(0., f64::max);
+                if departure(qa).max(departure(qs)) > 0.2 {
+                    let mut best = (f64::INFINITY, qa);
+                    for i in 0..=40 {
+                        for k in 0..=40 {
+                            let q = [i as f64 / 40., k as f64 / 40.];
+                            let e: f64 = profile(q).iter().zip(&mean).map(|(a, b)| (a - b).powi(2)).sum();
+                            if e < best.0 {
+                                best = (e, q);
+                            }
+                        }
+                    }
+                    let mut alternative = initial.clone();
+                    for nodes in &mut alternative {
+                        for (k, q) in best.1.iter().enumerate() {
+                            nodes[k].h_fraction = *q;
+                            nodes[k].he_fraction = 0.;
+                            nodes[k].o_fraction = 1. - q;
+                        }
+                    }
+                    let other = solver(
+                        &problems,
+                        &alternative,
+                        shape.clone(),
+                        Some(&temporal),
+                        maxiter,
+                        Some(&out.join("checkpoints").join(format!("{time}-neighbour-start.h5"))),
+                    )?;
+                    let total = |s: &sharedcomposition::Solution| s.robust_objective + s.temporal_objective;
+                    eprintln!(
+                        "SHARED_RESTART {time} departure={:.2} own_start={:.6e} neighbour_start={:.6e} q={:?}",
+                        departure(qa).max(departure(qs)),
+                        total(&solution),
+                        total(&other),
+                        best.1
+                    );
+                    if total(&other) < total(&solution) {
+                        solution = other;
+                    }
+                }
+            }
             let optimizer_wall_s=optimize_started.elapsed().as_secs_f64();
             eprintln!("OPTIMIZER_WALL_SECONDS {optimizer_wall_s}");
             let mut beam_stats = vec![];

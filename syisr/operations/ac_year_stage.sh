@@ -5,6 +5,9 @@
 #   fit     AC-only raw links, index against the day's official L2 file,
 #           all-beam rejob, decode and gated fits      (ac_day_slurm.sh)
 #   shared  30 min shared-composition fits             (ac_shared_slurm.sh)
+#   smooth  second 30 min sweep: temporal H+ prior from the shared sweep's
+#           neighbouring windows, restarted from their mean transition where
+#           a window departs from it (the 30 min topside product)
 #   cov     covariance of the 30 min fits              (ac_shared_slurm.sh)
 #   visit   H+ spline from the day and its neighbours, then per-visit
 #           (L2 resolution) full-profile fits          (ac_joint_slurm.sh)
@@ -31,11 +34,11 @@ binaries() { local o=$1; shift; mkdir -p "$o/bin"
 # baseline or no supported electron response (partial windows at the ends
 # of a recording) cannot be
 # fitted. Such failures leave the day complete; any other failure does not.
-shared_run() {
-  local o=$1 maxiter=$2 f rest
+shared_run() { # OUT MAX_ITER [PREVIOUS_SWEEP]
+  local o=$1 maxiter=$2 previous=${3:-none} f rest
   # Finished windows are skipped; failure records of earlier attempts are stale.
   rm -f "$o"/failures/*.txt
-  bash operations/ac_shared_slurm.sh "$R/$d-v3all" "$o" "$maxiter" && return 0
+  bash operations/ac_shared_slurm.sh "$R/$d-v3all" "$o" "$maxiter" "$previous" && return 0
   # Only a run that ended with failed windows, each with a failure record.
   local n; n=$(ls "$o"/failures/*.txt 2>/dev/null | wc -l)
   [ "$n" -gt 0 ] || return 1
@@ -72,10 +75,16 @@ shared)
   export SYISR_FIX_HELIUM_ZERO=1
   shared_run "$o" 200
   ;;
+smooth)
+  o=$R/$d-v3smooth
+  binaries "$o" syisr_shared
+  export SYISR_FIX_HELIUM_ZERO=1
+  shared_run "$o" 200 "$R/$d-v3shared"
+  ;;
 cov)
   o=$R/$d-v3shared-cov
   binaries "$o" syisr_shared
-  export SYISR_FIX_HELIUM_ZERO=1 SYISR_SHARED_COVARIANCE_ONLY=1 SYISR_JOINT_SEED_ROOT=$R/$d-v3shared/joint-fits
+  export SYISR_FIX_HELIUM_ZERO=1 SYISR_SHARED_COVARIANCE_ONLY=1 SYISR_JOINT_SEED_ROOT=$R/$d-v3smooth/joint-fits
   shared_run "$o" 1
   ;;
 visit)
@@ -84,13 +93,13 @@ visit)
   ln -sfn "$R/references" "$v/references"
   roots=()
   for x in $(day_shift "$d" -1) "$d" $(day_shift "$d" 1); do
-    [ -f "$R/$x-v3shared/COMPLETE" ] && roots+=("$R/$x-v3shared")
+    [ -f "$R/$x-v3smooth/COMPLETE" ] && roots+=("$R/$x-v3smooth")
   done
   mkdir -p "$R/splines" "$o/bin"
   "$BIN/shared_h_spline" "$R/splines/$d.h5" "${roots[@]}" >"$R/splines/$d.log" 2>&1
   binaries "$o" syisr_joint syisr_ac
   export SYISR_FIX_HELIUM_ZERO=1 SYISR_H_SPLINE=$R/splines/$d.h5 SYISR_BASELINE_ROOT=$R/$d-v3all \
-    SYISR_JOINT_SEED_ROOT=$R/$d-v3shared/joint-fits
+    SYISR_JOINT_SEED_ROOT=$R/$d-v3smooth/joint-fits
   bash operations/ac_joint_slurm.sh "$v" "$o" 0 all
   # A day whose visits all failed is not finished.
   n=$(ls "$o/joint-fits" | grep -c '\.h5$' || true)
@@ -102,7 +111,7 @@ export)
   shared=() cov=() visit=() covlist=""
   for x in $(ls -d "$R"/"$d"??-v3allvisit-joint 2>/dev/null | sed 's|.*/||; s|-.*||'); do
     [ -f "$R/$x-v3allvisit-joint/COMPLETE" ] && [ -f "$R/$x-v3shared-cov/COMPLETE" ] || continue
-    shared+=("$R/$x-v3shared"); cov+=("$R/$x-v3shared-cov"); visit+=("$R/$x-v3allvisit-joint")
+    shared+=("$R/$x-v3smooth"); cov+=("$R/$x-v3shared-cov"); visit+=("$R/$x-v3allvisit-joint")
     covlist="$covlist${covlist:+:}$R/$x-v3shared-cov"
   done
   [ ${#visit[@]} -gt 0 ] || { echo "no finished days in $d"; exit 1; }

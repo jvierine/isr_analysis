@@ -6,9 +6,11 @@
 # (one YYYYMMDD per line), submits the next stage of the earliest days
 # through ac_year_stage.sh within per-stage limits, writes status.txt and
 # resubmits itself to run again after PERIOD. Stage order per day:
-#   fit -> shared -> cov
-#                 -> visit (needs shared of the day and of its listed
-#                           calendar neighbours, for the H+ time spline)
+#   fit -> shared -> smooth -> cov
+#                           -> visit (needs smooth of the day and of its listed
+#                                     calendar neighbours, for the H+ time spline)
+# shared is the first 30 min sweep; smooth repeats it with the temporal H+
+# prior from the first sweep's neighbouring windows.
 # and a monthly export once every listed day of a month is finished.
 # A stage that fails is retried up to MAX_ATTEMPTS times and then
 # recorded in failed.txt; days after it continue. Touch YEAR_ROOT/STOP to
@@ -17,13 +19,13 @@
 #
 # CONFIG (shell syntax, kept beside the run rather than in the repository)
 # defines YEAR_ROOT RAW_ROOT L2_DIR DAYS_FILE BIN PYTHON SLURM_BIN WORKSPACE
-# NODE and optionally PARTITION MAX_FIT MAX_SHARED MAX_COV MAX_VISIT
+# NODE and optionally PARTITION MAX_FIT MAX_SHARED MAX_SMOOTH MAX_COV MAX_VISIT
 # LOOKAHEAD MAX_ATTEMPTS PERIOD. Requires YEAR_ROOT/references/COMPLETE.
 set -uo pipefail   # no -e: a pass continues past individual failures
 config=$(readlink -f "${1:?config}")
 source "$config"
 R=$YEAR_ROOT S=$SLURM_BIN
-: "${PARTITION:=node}" "${MAX_FIT:=2}" "${MAX_SHARED:=2}" "${MAX_COV:=1}" "${MAX_VISIT:=2}"
+: "${PARTITION:=node}" "${MAX_FIT:=2}" "${MAX_SHARED:=2}" "${MAX_SMOOTH:=2}" "${MAX_COV:=1}" "${MAX_VISIT:=2}"
 : "${LOOKAHEAD:=6}" "${MAX_ATTEMPTS:=3}" "${PERIOD:=15}"
 mkdir -p "$R/logs" "$R/state"
 exec 9>"$R/controller.lock"
@@ -47,6 +49,7 @@ inq() { grep -qx "$1" <<<"$queued"; }
 nq() { grep -c "^y25$1-" <<<"$queued" || true; }
 done_() { case $1 in
   fit) [ -f "$R/$2-v3all/COMPLETE" ];; shared) [ -f "$R/$2-v3shared/COMPLETE" ];;
+  smooth) [ -f "$R/$2-v3smooth/COMPLETE" ];;
   cov) [ -f "$R/$2-v3shared-cov/COMPLETE" ];; visit) [ -f "$R/$2-v3allvisit-joint/COMPLETE" ];;
   export) [ -f "$R/exports/$2.COMPLETE" ];; esac; }
 attempts() { cat "$R/state/$2.$1" 2>/dev/null || echo 0; }
@@ -54,7 +57,7 @@ gave_up() { ! done_ "$1" "$2" && ! inq "y25$1-$2" && [ "$(attempts "$1" "$2")" -
 # Stage finished, or abandoned after MAX_ATTEMPTS: later work no longer waits for it.
 settled() { done_ "$1" "$2" || gave_up "$1" "$2"; }
 # Nothing more will run for the day.
-finished() { gave_up fit "$1" || gave_up shared "$1" || { settled visit "$1" && settled cov "$1"; }; }
+finished() { gave_up fit "$1" || gave_up shared "$1" || gave_up smooth "$1" || { settled visit "$1" && settled cov "$1"; }; }
 submit() { # stage key sbatch-resources...
   local stage=$1 key=$2; shift 2
   local n; n=$(attempts "$stage" "$key")
@@ -73,12 +76,13 @@ eligible() { # stage day: prerequisites met, not finished, not queued, attempts 
   case $s in
     fit) return 0;;
     shared) done_ fit "$d";;
-    cov) done_ shared "$d";;
+    smooth) done_ shared "$d";;
+    cov) done_ smooth "$d";;
     visit)
-      done_ shared "$d" || return 1
+      done_ smooth "$d" || return 1
       local x
       for x in $(date -u -d "$d -1 day" +%Y%m%d) $(date -u -d "$d 1 day" +%Y%m%d); do
-        [ -n "${listed[$x]:-}" ] && ! settled shared "$x" && return 1
+        [ -n "${listed[$x]:-}" ] && ! settled smooth "$x" && return 1
       done
       return 0;;
   esac
@@ -90,6 +94,8 @@ if [ -f "$R/references/COMPLETE" ]; then
     eligible visit "$d" && submit visit "$d" --ntasks=32 --cpus-per-task=2 --mem=60G; done
   for d in "${days[@]}"; do [ "$(nq cov)" -lt "$MAX_COV" ] || break
     eligible cov "$d" && submit cov "$d" --ntasks=12 --cpus-per-task=4 --mem=72G --nice=50; done
+  for d in "${days[@]}"; do [ "$(nq smooth)" -lt "$MAX_SMOOTH" ] || break
+    eligible smooth "$d" && submit smooth "$d" --ntasks=24 --cpus-per-task=2 --mem=100G --nice=75; done
   for d in "${days[@]}"; do [ "$(nq shared)" -lt "$MAX_SHARED" ] || break
     eligible shared "$d" && submit shared "$d" --ntasks=24 --cpus-per-task=2 --mem=100G --nice=100; done
   # Fitted days still waiting for their visit fits bound how far fits run ahead.
@@ -112,12 +118,12 @@ fi
 # Status summary.
 {
   echo "updated $(date -u +%FT%TZ)  days ${#days[@]}"
-  for s in fit shared cov visit; do
+  for s in fit shared smooth cov visit; do
     c=0 f=0; for d in "${days[@]}"; do done_ $s "$d" && c=$((c + 1)); gave_up $s "$d" && f=$((f + 1)); done
     echo "$s complete $c failed $f queued $(nq $s)"
   done
   echo "exports $(ls "$R"/exports/*.COMPLETE 2>/dev/null | wc -l)"
 } >"$R/status.txt"
 : >"$R/failed.txt"
-for d in "${days[@]}"; do for s in fit shared cov visit; do gave_up $s "$d" && echo "$s $d" >>"$R/failed.txt"; done; done
+for d in "${days[@]}"; do for s in fit shared smooth cov visit; do gave_up $s "$d" && echo "$s $d" >>"$R/failed.txt"; done; done
 cat "$R/status.txt"

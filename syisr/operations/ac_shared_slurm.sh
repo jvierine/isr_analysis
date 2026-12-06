@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: sbatch ac_shared_slurm.sh INPUT_ROOT OUT_ROOT MAX_ITER
+# Usage: sbatch ac_shared_slurm.sh INPUT_ROOT OUT_ROOT MAX_ITER [PREVIOUS_SWEEP]
 # Shared-composition inversion (syisr_shared): one 30 min window per rank,
 # all beams of the window share the H+ (and He+) transition. INPUT_ROOT holds
 # campaign.h5, decoded/, gated fits/, references/ and m32-reference.bc.
@@ -17,6 +17,8 @@ set -euo pipefail
 input=${1:?input root}
 out=${2:?output root}
 maxiter=${3:?maximum iterations}
+# A complete earlier sweep adds the temporal H+ prior and seeds from it.
+previous=${4:-none}
 src=${SLURM_SUBMIT_DIR:?submit from the workspace directory}
 export PATH=$HOME/.cargo/bin:$PATH LC_ALL=C LANG=C
 export HDF5_DIR=${HDF5_DIR:-${CONDA_ROOT:-/opt/conda}}
@@ -33,5 +35,5 @@ if [ ! -x "$out/bin/syisr_shared" ]; then
 fi
 ln -sfn "$input/campaign.h5" "$out/campaign.h5"
 "${SRUN:-srun}" bash -c 'export OMPI_COMM_WORLD_RANK=$SLURM_PROCID OMPI_COMM_WORLD_SIZE=$SLURM_NTASKS; exec "$0" "$@"' \
-  "$out/bin/syisr_shared" "$input" all "$out" none "$maxiter" >"$out/logs/shared.log" 2>&1
+  "$out/bin/syisr_shared" "$input" all "$out" "$previous" "$maxiter" >"$out/logs/shared.log" 2>&1
 touch "$out/COMPLETE"
