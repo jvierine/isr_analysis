@@ -33,7 +33,7 @@ has no absolute density calibration. Temperatures and spectral velocities
 are diagnostics pending transmitter/receiver calibration, response-sign and
 background checks. The receiver block index is zero based.
 
-BELLA fits extend to 700 km altitude, with 25 km bins and paired altitude and
+BELLA fits extend to 1338 km slant range, with 25 km altitude bins and paired altitude and
 slant-range axes for the 30-degree beam. Set `EISCAT_IRI_DRIVER` and
 `EISCAT_IRI_DATA` to prescribe IRI composition. Build
 `iri_profile_driver.f90` against upstream IRI-2026 and point the data variable

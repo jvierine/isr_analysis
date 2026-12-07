@@ -48,13 +48,16 @@ fn main() -> Result<()> {
         .abs()
         < 0.05;
     let (lo, hi, step) = if vhf {
-        (137.5, 712.5, 25.)
+        (137.5, ray_height(1338., 30_f64.to_radians()), 25.)
     } else {
         (50., 600., 10.)
     };
-    let range_edges: Vec<_> = (0..=((hi - lo) / step) as usize)
+    let mut range_edges: Vec<_> = (0..=((hi - lo) / step) as usize)
         .map(|i| lo + i as f64 * step)
         .collect();
+    if vhf {
+        *range_edges.last_mut().unwrap() = hi;
+    }
     let nr = range_edges.len() - 1;
     let nt = last - first + 1;
     let mut figure = Figure::new(IntendedUse::Custom {
@@ -164,9 +167,9 @@ fn main() -> Result<()> {
         if vhf {
             let x = time_edges[nt];
             let dx = (x - time_edges[0]) * 0.014;
-            for range in [300., 450., 600., 750., 900., 1050., 1200.] {
+            for range in [300., 450., 600., 750., 900., 1050., 1200., 1338.] {
                 let altitude = ray_height(range, 30_f64.to_radians());
-                if altitude < lo || altitude > hi {
+                if altitude < lo || altitude > hi + 1e-8 {
                     continue;
                 }
                 p.push(Layer::Line(Line::new(
@@ -251,14 +254,25 @@ fn fill(
         } else {
             ray_height(center, elevation.to_radians())
         };
-        if !(137.5..if altitude_axis { 712.5 } else { 512.5 }).contains(&height) {
+        if !(137.5..if altitude_axis {
+            *edges.last().unwrap()
+        } else {
+            512.5
+        })
+            .contains(&height)
+        {
             continue;
         }
         let index = r * nt + slot;
-        let Some(i) = altitude
-            .iter()
-            .position(|z| height >= z - 12.5 && height < z + 12.5)
-        else {
+        let Some(i) = altitude.iter().position(|z| {
+            height >= z - 12.5
+                && height
+                    < if altitude_axis && *z == 750. {
+                        *edges.last().unwrap()
+                    } else {
+                        z + 12.5
+                    }
+        }) else {
             unavailable[index] = 0.;
             continue;
         };

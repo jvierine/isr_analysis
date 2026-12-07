@@ -149,7 +149,7 @@ pub fn run(args: &[String]) -> Result<()> {
     // Keep native range geometry separate from altitude.
     let mut rows = Vec::new();
     let mut diagnostics = Vec::new();
-    for center in (150..=if expected == 28946 { 700 } else { 500 }).step_by(25) {
+    for center in (150..=if expected == 28946 { 750 } else { 500 }).step_by(25) {
         let mut products = Vec::new();
         let mut terms = Vec::new();
         let mut lags = Vec::new();
@@ -160,8 +160,13 @@ pub fn run(args: &[String]) -> Result<()> {
             let samples: Vec<_> = (0..count[g] as usize)
                 .filter_map(|j| {
                     let r = (range[g] + j as f64 * step[g]) * unit_km;
-                    (r > 0. && (altitude(r) - center as f64).abs() < 12.5)
-                        .then_some((address[g] as usize + j * stride[g] as usize, r))
+                    (r > 0.
+                        && if expected == 28946 && center == 750 {
+                            r <= 1338. && altitude(r) >= 737.5
+                        } else {
+                            (altitude(r) - center as f64).abs() < 12.5
+                        })
+                    .then_some((address[g] as usize + j * stride[g] as usize, r))
                 })
                 .collect();
             if samples.is_empty() || accum[g] <= 0. {
@@ -497,7 +502,7 @@ fn iri_profile(
         / 2.) as u32;
     let mut args: Vec<_> = day.iter().map(|x| format!("{x:.0}")).collect();
     args.extend([middle / 3600, middle / 60 % 60, middle % 60].map(|v| v.to_string()));
-    args.extend(["69.583", "19.21", "150", "700", "25"].map(str::to_owned));
+    args.extend(["69.583", "19.21", "150", "750", "25"].map(str::to_owned));
     args.push(directory);
     let output = std::process::Command::new(driver).args(args).output()?;
     ensure!(
@@ -514,7 +519,7 @@ fn iri_profile(
         else {
             continue;
         };
-        if row.len() != 12 || !(150. ..=700.).contains(&row[0]) {
+        if row.len() != 12 || !(150. ..=750.).contains(&row[0]) {
             continue;
         }
         let mut fractions = [5, 9, 8, 11, 6, 7].map(|i| row[i].max(0.));
@@ -527,8 +532,8 @@ fn iri_profile(
         profile.insert(row[0] as i32, fractions);
     }
     ensure!(
-        profile.len() == 23,
-        "Expected 23 IRI altitude rows, got {}",
+        profile.len() == 25,
+        "Expected 25 IRI altitude rows, got {}",
         profile.len()
     );
     Ok(profile)
