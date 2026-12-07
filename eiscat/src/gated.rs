@@ -45,6 +45,40 @@ pub fn run(args: &[String]) -> Result<()> {
     let radar = col("radar_frequency_hz")?[0];
     let unit_km = layout.attr("range_unit_m")?.read_scalar::<f64>()? / 1000.;
     let expected = layout.attr("record_length")?.read_scalar::<usize>()?;
+    let calibrated = layout.link_exists("inverse_receiver_ap0");
+    let inverse_ap = if calibrated {
+        col("inverse_receiver_ap0")?
+    } else {
+        vec![1.; address.len()]
+    };
+    let cal = if calibrated { col("cal")? } else { vec![] };
+    let bac = if calibrated { col("bac")? } else { vec![] };
+    let magic = if expected == 28946 { 1. } else { 0.70 };
+    let efficiency = if expected == 28946 { 0.64 } else { 0.66 };
+    let gain = if expected == 28946 {
+        10_f64.powf(4.31)
+    } else if calibrated {
+        layout
+            .dataset("transmit_gain_linear")?
+            .read_scalar::<f64>()?
+    } else {
+        1.
+    };
+    let radar_base = (2.8179403262e-15_f64).powi(2)
+        * gain
+        * (299792458. / radar).powi(2)
+        * 0.460
+        * efficiency
+        * unit_km
+        * 1000.
+        / (4. * std::f64::consts::PI * 1.380649e-23 * magic);
+    let group_mean = |data: &[C], g: usize| {
+        let mut values: Vec<_> = (0..count[g] as usize)
+            .map(|j| data[address[g] as usize + j * stride[g] as usize].re / accum[g])
+            .collect();
+        values.sort_by(f64::total_cmp);
+        (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.
+    };
     let mut records = Vec::new();
     let mut geometry = None;
     let mut date = None;
@@ -66,13 +100,19 @@ pub fn run(args: &[String]) -> Result<()> {
         );
         let data = dump.get("d_data").context("missing lag data")?.complex();
         ensure!(data.len() == expected, "Wrong lag vector length");
+        let az = if expected == 28946 { 0. } else { p[9] };
+        let el = if expected == 28946 && block == 1 {
+            p[9]
+        } else {
+            p[8]
+        };
         if let Some((azimuth, elevation)) = geometry {
             ensure!(
-                f64::abs(azimuth - p[9]) < 0.1 && f64::abs(elevation - p[8]) < 0.1,
+                f64::abs(azimuth - az) < 0.1 && f64::abs(elevation - el) < 0.1,
                 "Beam changed within integration"
             );
         } else {
-            geometry = Some((p[9], p[8]));
+            geometry = Some((az, el));
         }
         if let Some(day) = &date {
             ensure!(day == &p[..3], "Mixed dates");
@@ -80,7 +120,15 @@ pub fn run(args: &[String]) -> Result<()> {
             date = Some(p[..3].to_vec());
         }
         timestamps.push(p[3] * 3600. + p[4] * 60. + p[5]);
-        records.push(data);
+        let tx_w = if expected == 28946 {
+            p[69] * 1000.
+        } else {
+            p[64] * 1000.
+        };
+        if calibrated && (!tx_w.is_finite() || tx_w <= 0. || p[20] <= 0.) {
+            continue;
+        }
+        records.push((data, tx_w, p[20]));
     }
     ensure!(records.len() >= 4, "Need at least four transmitted records");
     let (azimuth, elevation) = geometry.unwrap();
@@ -116,14 +164,37 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             let values: Vec<_> = records
                 .iter()
-                .map(|record| {
-                    samples
-                        .iter()
-                        .map(|&(a, r)| record[a] * (r * r / accum[g]))
-                        .sum::<C>()
-                        / samples.len() as f64
+                .filter_map(|(record, tx, cal_temp)| {
+                    let factor = if calibrated {
+                        if cal[g] < 0. || !inverse_ap[g].is_finite() || inverse_ap[g] <= 0. {
+                            return None;
+                        }
+                        let cg = cal[g] as usize;
+                        if bac[cg] < 0. {
+                            return None;
+                        }
+                        let bg = bac[cg] as usize;
+                        let delta = group_mean(record, cg) - group_mean(record, bg);
+                        if !delta.is_finite() || delta <= 0. {
+                            return None;
+                        }
+                        let dt_s = unit_km * 2000. / 299792458.;
+                        cal_temp / delta * 1e6 / (radar_base * tx * dt_s * inverse_ap[g])
+                    } else {
+                        1.
+                    };
+                    Some(
+                        samples
+                            .iter()
+                            .map(|&(a, r)| record[a] * (factor * r * r / accum[g]))
+                            .sum::<C>()
+                            / samples.len() as f64,
+                    )
                 })
                 .collect();
+            if values.len() < 4 {
+                continue;
+            }
             let n = values.len() as f64;
             let mean = values.iter().sum::<C>() / n;
             let se = |imag| {
@@ -203,7 +274,7 @@ pub fn run(args: &[String]) -> Result<()> {
             cells: vec![Cell {
                 theory: Arc::new(theory),
                 shape_density_m3: Some(1e11),
-                density_calibration: None,
+                density_calibration: calibrated.then_some((scale, 1., 1.)),
                 knot_weights: vec![(0, 1.)],
                 h_knot_weights: None,
                 composition: None,
@@ -229,7 +300,11 @@ pub fn run(args: &[String]) -> Result<()> {
             center as f64,
             ranges.iter().sum::<f64>() / ranges.len() as f64,
             response_width,
-            p.power_adu2 * scale,
+            if calibrated {
+                p.power_adu2 * 1e11
+            } else {
+                p.power_adu2 * scale
+            },
             p.ti_k,
             p.te_k,
             p.velocity_m_s,
@@ -240,11 +315,23 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     ensure!(!diagnostics.is_empty(), "No fit gates");
     let out = File::create_excl(&args[1])?;
+    if calibrated {
+        out.new_attr::<f64>()
+            .create("magic_constant")?
+            .write_scalar(&magic)?;
+        out.new_attr::<f64>()
+            .create("antenna_efficiency")?
+            .write_scalar(&efficiency)?;
+    }
     let columns = [
         "altitude_km",
         "mean_slant_range_km",
         "response_width_km",
-        "uncalibrated_amplitude",
+        if calibrated {
+            "electron_density_m3"
+        } else {
+            "uncalibrated_amplitude"
+        },
         "ion_temperature_k",
         "electron_temperature_k",
         "spectral_velocity_m_s",

@@ -37,14 +37,16 @@ fn main() -> Result<()> {
         width_mm: 223.,
         font_pt: 10.,
     });
-    figure.height_mm = 198.;
+    let calibrated =
+        hdf5::File::open(profiles.values().next().unwrap())?.link_exists("electron_density_m3");
+    figure.height_mm = if calibrated { 258. } else { 198. };
     let date = record_date.unwrap();
     figure.labels.push(Label::new(
         format!("{:04}-{:02}-{:02} UTC", date[0], date[1], date[2]),
         102.,
         6.,
     ));
-    for (panel, (key, label, limits)) in [
+    let mut fields = vec![
         ("ion_temperature_k", "Ion temperature (K)", [0., 3500.]),
         (
             "electron_temperature_k",
@@ -56,14 +58,22 @@ fn main() -> Result<()> {
             r"Spectral velocity (m s$^{-1}$)",
             [-1000., 1000.],
         ),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    if calibrated {
+        fields.insert(
+            0,
+            (
+                "electron_density_m3",
+                r"$\log_{10} N_e$ (m$^{-3}$)",
+                [10., 12.],
+            ),
+        );
+    }
+    for (panel, (key, label, limits)) in fields.into_iter().enumerate() {
         let scale = figure.scale(Scale::new(
             limits,
             Normalization::Linear,
-            if panel == 2 {
+            if key == "spectral_velocity_m_s" {
                 ColorMap::diverging()
             } else {
                 ColorMap::storm()
@@ -122,7 +132,23 @@ fn fill(path: &Path, key: &str, slot: usize, nt: usize, grid: &mut [f64]) -> Res
             .dataset(&format!("gates/{}/status_utf8", altitude[i]))?
             .read_raw::<u8>()?;
         if status == b"converged" {
-            grid[r * nt + slot] = values[i];
+            let v = values[i];
+            grid[r * nt + slot] = if key == "electron_density_m3" {
+                let se = h
+                    .dataset(&format!(
+                        "gates/{}/conditional_standard_error_scaled_power_ti_te_v_h_he",
+                        altitude[i]
+                    ))?
+                    .read_raw::<f64>()?[0]
+                    * 1e11;
+                if v > 0. && se.is_finite() && se / v <= 0.5 {
+                    v.log10()
+                } else {
+                    f64::NAN
+                }
+            } else {
+                v
+            };
         }
     }
     Ok(())

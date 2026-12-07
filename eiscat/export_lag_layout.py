@@ -25,7 +25,8 @@ def main():
     if digest != expected:
         raise ValueError(f"Unexpected response table SHA-256: {digest}")
     keys = ("ra", "ri", "nt", "h", "dt", "lag", "w", "ND", "bcs", "bac", "cal", "code")
-    names = ["lpg_" + key for key in keys] + ["lpg_wom", "p_dtau", "p_om", "p_om0", "ch_fradar"]
+    calibration_names = ["ch_gain", "vcg_Ap", "vc_group", "lp_vc", "lpg_lpdata", "lpg_lpstart", "lpg_lpend"]
+    names = ["lpg_" + key for key in keys] + ["lpg_wom", "p_dtau", "p_om", "p_om0", "ch_fradar"] + calibration_names
     if h5py.is_hdf5(args.source):
         with h5py.File(args.source) as src:
             source = {key: src[key][:].T.squeeze() for key in names}
@@ -41,9 +42,23 @@ def main():
     end = arrays["ra"] + (arrays["nt"] - 1) * arrays["ri"]
     if np.any(arrays["ra"] < 0) or np.any(end >= length // blocks):
         raise ValueError("Response addresses extend outside the recorded block")
+    # Each signal group can average several virtual receiver channels.
+    ap0 = np.asarray(source["vcg_Ap"])[0]
+    vc_to_group = np.asarray(source["vc_group"], dtype=int) - 1
+    lp_to_vc = np.asarray(source["lp_vc"], dtype=int) - 1
+    lp_order = np.asarray(source["lpg_lpdata"], dtype=int) - 1
+    starts = np.asarray(source["lpg_lpstart"], dtype=int) - 1
+    stops = np.asarray(source["lpg_lpend"], dtype=int)
+    inverse_ap = np.full(groups, np.nan)
+    for g in np.flatnonzero(arrays["bcs"] == 115):
+        group_ids = vc_to_group[lp_to_vc[lp_order[starts[g]:stops[g]]]]
+        if group_ids.size and np.all(group_ids >= 0):
+            inverse_ap[g] = np.mean(1. / ap0[group_ids])
     with h5py.File(args.output, "x") as out:
         out.attrs.update(mode=args.mode, record_length=length, reference_sha256=digest,
                          schema="eiscat-lag-layout/v1", address_base=0)
+        out["inverse_receiver_ap0"] = np.tile(inverse_ap, blocks)
+        out["transmit_gain_linear"] = np.asarray(source["ch_gain"]).ravel()[0]
         out["frequency_hz"] = np.outer(source["p_om0"], source["p_om"]) / (2 * np.pi)
         out["radar_frequency_hz"] = source["ch_fradar"]
         out["lag_seconds"] = np.tile(arrays["lag"] * source["p_dtau"] * 1e-6, blocks)
