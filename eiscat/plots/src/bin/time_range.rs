@@ -98,31 +98,24 @@ fn main() -> Result<()> {
 fn fill(path: &Path, key: &str, slot: usize, nt: usize, grid: &mut [f64]) -> Result<()> {
     let h = hdf5::File::open(path)?;
     let read = |name: &str| h.dataset(name)?.read_raw::<f64>();
-    let range = read("mean_slant_range_km")?;
     let altitude = read("altitude_km")?;
     let values = read(key)?;
     let bounds = read("active_bounds")?;
-    // Map each slant-range cell to its nearest fitted gate, within half a
-    // gate interval. Leave rejected or missing fits blank.
+    let elevation = read("azimuth_elevation_deg")?[1].to_radians();
+    // Invert the fitter's ray geometry at each display cell. Use the actual
+    // 25 km fit boundaries; a sample-weighted range centroid is not an edge.
     for r in 0..100 {
         let center = (r as f64 + 0.5) * 10.;
-        let Some(i) = (0..range.len()).min_by(|&a, &b| {
-            (range[a] - center)
-                .abs()
-                .total_cmp(&(range[b] - center).abs())
-        }) else {
+        let height = (6371_f64.powi(2) + center * center + 2. * 6371. * center * elevation.sin())
+            .sqrt()
+            - 6371.;
+        let Some(i) = altitude
+            .iter()
+            .position(|z| height >= z - 12.5 && height < z + 12.5)
+        else {
             continue;
         };
-        let spacing = if center < range[i] && i > 0 {
-            range[i] - range[i - 1]
-        } else if i + 1 < range.len() {
-            range[i + 1] - range[i]
-        } else if i > 0 {
-            range[i] - range[i - 1]
-        } else {
-            0.
-        };
-        if (range[i] - center).abs() > spacing / 2. || bounds[i] > 0. {
+        if bounds[i] > 0. {
             continue;
         }
         let status = h
