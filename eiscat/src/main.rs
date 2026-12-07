@@ -1,6 +1,7 @@
 //! Inspect native EISCAT dumps before selecting an experiment response.
 mod gated;
 mod mat4;
+mod plasma_lines;
 
 use anyhow::{bail, Context, Result};
 use bzip2::read::BzDecoder;
@@ -8,6 +9,9 @@ use std::{env, fs::File, io::Read};
 
 fn main() -> Result<()> {
     let mut args = env::args().skip(1);
+    if env::args().nth(1).as_deref() == Some("plasma-lines") {
+        return plasma_lines::run(&args.skip(1).collect::<Vec<_>>());
+    }
     if env::args().nth(1).as_deref() == Some("fit-gates") {
         return gated::run(&args.skip(1).collect::<Vec<_>>());
     }

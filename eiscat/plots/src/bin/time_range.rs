@@ -66,7 +66,7 @@ fn main() -> Result<()> {
             if panel == 2 {
                 ColorMap::diverging()
             } else {
-                ColorMap::sequential()
+                ColorMap::storm()
             },
         )?);
         let mut grid = vec![f64::NAN; 100 * nt];
