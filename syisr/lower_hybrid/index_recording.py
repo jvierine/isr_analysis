@@ -7,12 +7,16 @@ Beijing time, confirmed by the data owner on 16 November 2026.
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import sys
 from pathlib import Path
 
 import h5py
 import numpy as np
 import ppigrf
 from scipy.optimize import brentq
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lhw_ac"))
+from pointing import phase_table_pointing
 
 C=299792.458
 E2=6.6943799901413165e-3
@@ -45,6 +49,7 @@ def field(x,date):
 def main():
     a=argparse.ArgumentParser()
     a.add_argument('--cache-dir',type=Path,help='optional sequential read cache on fast local storage')
+    a.add_argument('--pointing-model', choices=('phase-table', 'header'), default='phase-table')
     a.add_argument('--session',help='recording filename prefix when raw is a directory')
     a.add_argument('raw',type=Path);a.add_argument('plan',type=Path);a.add_argument('output',type=Path)
     q=a.parse_args()
@@ -104,11 +109,14 @@ def main():
     date=datetime.fromtimestamp(t[0],timezone.utc).replace(tzinfo=None)
     beam_index=np.zeros(n,dtype=np.uint8)
     rows=[]
+    physical_angles=[]
     for i,(raw_az,raw_el) in enumerate(beams):
         beam_index[np.all(angle==[raw_az,raw_el],axis=1)]=i
         az,el=np.asarray([raw_az,raw_el],float)*360/65536
         assert abs(el-planned[i,2])<0.1 and abs(az-planned[i,1])<0.3
-        aa,ee=np.deg2rad([az,el]);u=np.array([np.sin(aa)*np.cos(ee),np.cos(aa)*np.cos(ee),np.sin(ee)])@enu
+        physical = phase_table_pointing(az, el) if q.pointing_model == "phase-table" else (az, el)
+        physical_angles.append(physical)
+        aa,ee=np.deg2rad(physical);u=np.array([np.sin(aa)*np.cos(ee),np.cos(aa)*np.cos(ee),np.sin(ee)])@enu
         def dot(r):
             b=field(site+r*u,date);return np.dot(u,b)/np.linalg.norm(b)
         r=brentq(dot,max(0,planned[i,3]-200),planned[i,3]+200,xtol=1e-8)
@@ -136,6 +144,10 @@ def main():
         h.attrs['clock_basis']='Beijing time UTC+8, confirmed by data owner'
         h.attrs['site_lat_lon_deg']=[site_lat,site_lon]
         h.attrs['geometry_model']='IGRF-14, WGS84 straight ray; provisional Memo 50 site coordinates; actual recorded angles'
+        h['beam_modeled_angles_deg'] = physical_angles
+        h.attrs['pointing_model'] = q.pointing_model
+        if q.pointing_model == 'phase-table':
+            h.attrs['geometry_model'] = 'IGRF-14, WGS84; fixed-phase 440 MHz table at 430 MHz; provisional Memo 50 site'
         h.attrs['geometry_epoch_utc']=date.isoformat()+'Z'
         h.attrs['plan_path']=str(q.plan.resolve())
         h.attrs['index_script_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
