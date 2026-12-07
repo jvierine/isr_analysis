@@ -54,6 +54,7 @@ def main():
                 if key == "ra":
                     arr_block = arr + block * (length // blocks)
                 elif key in ("cal", "bac"):
+                    arr = arr.astype(np.int64)
                     arr_block = np.where(arr > 0, arr - 1 + block * groups, -1)
                 else:
                     arr_block = arr

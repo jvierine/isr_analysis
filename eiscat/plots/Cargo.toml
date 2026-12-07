@@ -8,3 +8,4 @@ byteorder = "1"
 bzip2 = "0.5"
 num-complex = "0.4"
 rustplotlib = { git = "https://github.com/jvierine/rustplotlib", rev = "b8ea92da0d68e08ec035704d4698f50cb41d8961" }
+hdf5 = { package = "hdf5-metno", version = "0.12" }
