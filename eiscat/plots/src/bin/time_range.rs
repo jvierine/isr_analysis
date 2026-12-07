@@ -5,6 +5,13 @@ use std::{collections::BTreeMap, path::Path};
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     ensure!(args.len() >= 2, "expected OUTPUT PROFILE_DIRECTORY ...");
+    let cadence: usize = std::env::var("EISCAT_WINDOW_SECONDS")
+        .unwrap_or_else(|_| "180".into())
+        .parse()?;
+    ensure!(
+        cadence > 0 && 86400 % cadence == 0,
+        "Invalid integration duration"
+    );
     let mut profiles = BTreeMap::new();
     let mut record_date = None;
     for directory in &args[1..] {
@@ -23,14 +30,16 @@ fn main() -> Result<()> {
             let time = file
                 .dataset("record_utc_seconds_of_day")?
                 .read_raw::<f64>()?;
-            let slot = (time[0] / 180.).floor() as usize;
+            let slot = (time[0] / cadence as f64).floor() as usize;
             profiles.insert(slot, path);
         }
     }
     ensure!(!profiles.is_empty(), "no fitted windows");
     let first = *profiles.first_key_value().unwrap().0;
     let last = *profiles.last_key_value().unwrap().0;
-    let time_edges: Vec<_> = (first..=last + 1).map(|i| i as f64 / 20.).collect();
+    let time_edges: Vec<_> = (first..=last + 1)
+        .map(|i| i as f64 * cadence as f64 / 3600.)
+        .collect();
     let vhf = record_date.as_ref().is_some_and(|d| d[2] == 5.);
     let (lo, hi, step) = if vhf {
         (137.5, 512.5, 25.)
@@ -48,7 +57,7 @@ fn main() -> Result<()> {
     });
     let calibrated =
         hdf5::File::open(profiles.values().next().unwrap())?.link_exists("electron_density_m3");
-    figure.height_mm = if calibrated { 258. } else { 198. };
+    figure.height_mm = if calibrated { 236. } else { 185. };
     let date = record_date.unwrap();
     figure.labels.push(Label::new(
         format!("{:04}-{:02}-{:02} UTC", date[0], date[1], date[2]),
@@ -78,6 +87,7 @@ fn main() -> Result<()> {
             ),
         );
     }
+    let panel_count = fields.len();
     for (panel, (key, label, limits)) in fields.into_iter().enumerate() {
         let colors = if key == "spectral_velocity_m_s" {
             ColorMap::diverging()
@@ -116,20 +126,22 @@ fn main() -> Result<()> {
                 &mut unavailable,
             )?;
         }
-        let y = 12. + panel as f64 * 60.;
-        let mut p = Panel::new(
-            Rect::new(23., y, 155., 46.),
-            Axes::new(
-                [time_edges[0], *time_edges.last().unwrap()],
-                [lo, hi],
-                "UTC hour",
-                if vhf {
-                    "Altitude (km)"
-                } else {
-                    "Slant range (km)"
-                },
-            ),
+        let y = 12. + panel as f64 * 51.;
+        let bottom = panel + 1 == panel_count;
+        let mut axes = Axes::new(
+            [time_edges[0], *time_edges.last().unwrap()],
+            [lo, hi],
+            if bottom { "UTC hour" } else { "" },
+            if vhf {
+                "Altitude (km)"
+            } else {
+                "Slant range (km)"
+            },
         );
+        if !bottom {
+            axes.xticks.clear();
+        }
+        let mut p = Panel::new(Rect::new(23., y, 155., 46.), axes);
         p.pcolormesh(
             time_edges.clone(),
             range_edges.clone(),
