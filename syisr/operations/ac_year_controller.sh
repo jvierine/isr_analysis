@@ -96,6 +96,13 @@ eligible() { # stage day: prerequisites met, not finished, not queued, attempts 
 if [ -f "$R/references/COMPLETE" ]; then
   # Latest stages first so that started days finish before new ones begin.
   if [ -n "${TRI_BIN:-}" ]; then
+    # Restore a missing export link after a completed run or a storage remount.
+    for d in "${days[@]}"; do
+      if done_ tri "$d" && [ -s "$R/tristatic/$d/joint-fit.h5" ] && [ ! -e "$R/exports/tristatic/${d:0:6}/$d" ]; then
+        mkdir -p "$R/exports/tristatic/${d:0:6}"
+        ln -sfn "$R/tristatic/$d" "$R/exports/tristatic/${d:0:6}/$d"
+      fi
+    done
     for d in "${days[@]}"; do
       [ "$(nq tri)" -lt "${MAX_TRI:-1}" ] || break
       eligible tri "$d" && submit tri "$d" -n1 -c "${TRI_CPUS:-4}" --mem=12G
