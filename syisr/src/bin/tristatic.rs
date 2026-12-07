@@ -684,6 +684,24 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
         "lag_covariance_shrinkage_wc", "adjacent_lag_correlation_wc", "remote_gates_power_weighted"];
     let cols: Vec<(&str, Vec<f64>)> = names.iter().enumerate().map(|(k, n)| (*n, rows.iter().map(|r| r[k]).collect())).collect();
     write_columns(out, &cols, &format!("Tri-static (Sanya, Danzhou, Wenchang) joint ACF fit per Sanya dwell at the common volume. Isotropic Ti and Te, 3-D ion velocity in local geographic east/north/up and magnetic perpendicular-east/perpendicular-north/parallel axes (parallel along B-hat), one free amplitude per site; Ne and H+ fixed from the Sanya full-profile fit (Ne floored at 1e10 m^-3 for the Debye length). Dwells whose lag-1 SNR at the common volume is below {min_snr} at any site have no detectable signal and are not reported. Steering scale {steer}; remote delays {delays:?} us; remote gates over the whole significant common-volume echo (contiguous gates with smoothed lag 1-3 power above noise + 3 sigma of the profile, at least {frac} of the peak, peak searched within {search} km half-path of the predicted common volume), averaged with weights proportional to the excess echo power; Sanya gates uniformly over the matching transmit-range interval; geometry at each window's power-weighted transmit-range centroid; lags 1..{nl} x 10 us. Amplitudes are the fitted lag-product scale of each site's (weighted) gate average (raw receiver units); cross_section is the per-electron scattering cross-section (integral of the unnormalized spectrum) at the solution, so amplitude = C * Ne * cross_section. Likelihood: residuals of each site whitened with its full covariance of the gate-averaged lag products (real and imaginary parts of all lags), its correlation matrix pooled per site, transmit beam and UTC hour from the standardized complete-cycle scatter of all dwells (shrunk toward the identity with the Schaefer-Strimmer intensity, stored with the mean adjacent-lag correlation) and scaled by each dwell's own standard deviations; sites independent. Formal 1-sigma from the Gauss-Newton curvature of that likelihood, not scaled by the reduced chi-square."))?;
+    let file = hdf5::File::open_rw(out)?;
+    for (name, value) in [
+        ("carrier_frequency_hz", syisr_ac::theory::radar_frequency_hz()),
+        ("steering_scale", steer),
+        ("dz_receiver_delay_us", delays[0]),
+        ("wc_receiver_delay_us", delays[1]),
+    ] {
+        file.new_attr::<f64>().shape(()).create(name)?.write_scalar(&value)?;
+    }
+    let text = |name: &str, value: &str| -> Result<()> {
+        file.new_attr::<hdf5::types::VarLenUnicode>().shape(()).create(name)?
+            .write_scalar(&value.parse::<hdf5::types::VarLenUnicode>()?)?;
+        Ok(())
+    };
+    text("magnetic_field_epoch", "IGRF-14 at the UTC start of each Sanya dwell")?;
+    if let Ok(status) = std::env::var("TRI_TIMING_STATUS") {
+        text("timing_status", &status)?;
+    }
     println!("{} dwells fitted", rows.len());
     Ok(())
 }

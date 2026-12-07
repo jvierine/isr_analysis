@@ -15,6 +15,7 @@ calibration=${TRI_CALIBRATION_DIR:-$YEAR_ROOT/tristatic-calibration}/$day.env
 if [[ -f "$calibration" ]]; then source "$calibration"; fi
 : "${TRI_BIN:?tristatic executable}" "${TRI_STEER:?pointing-table to carrier frequency ratio}"
 : "${TRI_DELAYS_US:?DZ,WC total delays}" "${TRI_TIMING_STATUS:?timing provenance}"
+export TRI_TIMING_STATUS
 export RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:-4} OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 export LD_LIBRARY_PATH="$HDF5_DIR/lib:${LD_LIBRARY_PATH:-}"
 published=$YEAR_ROOT/exports/tristatic/${day:0:6}
