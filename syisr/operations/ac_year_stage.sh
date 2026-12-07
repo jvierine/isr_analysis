@@ -11,6 +11,7 @@
 #   cov     covariance of the 30 min fits              (ac_shared_slurm.sh)
 #   visit   H+ spline from the day and its neighbours, then per-visit
 #           (L2 resolution) full-profile fits          (ac_joint_slurm.sh)
+#   tri     joint Sanya/Danzhou/Wenchang fits of overlapping common volumes
 #   export  monthly 30 min and L2-resolution exports with uncertainties
 # The settings are those of the June 2025 storm analysis, with these changes:
 # a log Ne roughness prior (SYISR_NE_ROUGHNESS=0.3, against knot-to-knot
@@ -107,6 +108,9 @@ visit)
   # A day whose visits all failed is not finished.
   n=$(ls "$o/joint-fits" | grep -c '\.h5$' || true)
   [ "$n" -gt 0 ] || { rm -f "$o/COMPLETE"; echo "no visit fits"; exit 1; }
+  ;;
+tri)
+  exec bash operations/ac_year_tristatic.sh "$1" "$d"
   ;;
 export)
   # d is YYYYMM: every finished day of the month.

@@ -3,7 +3,7 @@
 # JOB_FILTER: "all" (default) or a substring of job ids, e.g. el16384 (vertical).
 # Joint full-profile inversion (syisr_joint) of every job in INPUT_ROOT, which
 # must hold campaign.h5, decoded/, gated fits/ and m32-reference.bc. Ranks are
-# Slurm tasks (two Rayon threads each); finished jobs are skipped on restart.
+# Slurm tasks, with one Rayon thread per allocated CPU; completed fits are skipped.
 # srun is taken from $SRUN when set. Submit from the workspace directory.
 #SBATCH --job-name=syisr-joint
 #SBATCH --partition=node
@@ -21,7 +21,7 @@ src=${SLURM_SUBMIT_DIR:?submit from the workspace directory}
 export PATH=$HOME/.cargo/bin:$PATH LC_ALL=C LANG=C
 export HDF5_DIR=${HDF5_DIR:-${CONDA_ROOT:-/opt/conda}}
 export RUSTFLAGS="-C target-cpu=native -C link-arg=-Wl,-rpath,$HDF5_DIR/lib"
-export RAYON_NUM_THREADS=2 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 SYISR_JOINT_PROGRESS=1
+export RAYON_NUM_THREADS=${SLURM_CPUS_PER_TASK:-2} OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 SYISR_JOINT_PROGRESS=1
 mkdir -p "$out/logs" "$out/bin" "$out/joint-fits" "$out/joint-failures"
 cd "$src"
 if [ ! -x "$out/bin/syisr_joint" ]; then

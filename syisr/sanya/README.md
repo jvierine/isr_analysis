@@ -82,3 +82,9 @@ The output contains normal matrices and profile derivatives for error propagatio
 | Bistatic geometry and three-site fit | [tristatic.rs](../src/tristatic.rs), [tri-static executable](../src/bin/tristatic.rs) |
 
 Run `cargo test --release --locked --all-targets` from `syisr/`. When adding a configuration field, update the corresponding JSON example and its validation.
+
+### Annual alternating-code processing
+
+Run `bash operations/ac_year_controller.sh /absolute/path/to/year.env` from the SYISR workspace on the Slurm host. The controller reads the observation days from `DAYS_FILE`. It schedules the Sanya fits, their uncertainties and monthly exports. `VISIT_RANKS` and `VISIT_THREADS` set the number of independent per-visit fitting processes and the CPU threads per process (defaults 32 and 2).
+
+To include tri-static observations, set `TRI_BIN` to the tri-static executable, `TRI_STEER` to the measured steering scale, `TRI_DELAYS_US` to the comma-separated Danzhou and Wenchang total-path timing offsets in microseconds, and `TRI_TIMING_STATUS` to their calibration basis. Put dated overrides in `$YEAR_ROOT/tristatic-calibration/YYYYMMDD.env`. Remote recordings are read from `$RAW_ROOT/{DZ,WC}/YYYYMMDD`. After the Sanya visit fits finish, the three-station fit uses the matched common-volume lag measurements to estimate ion velocity, ion temperature and electron temperature. It takes electron density and H⁺ fraction from the Sanya profile. Each completed observation day is linked under `$YEAR_ROOT/exports/tristatic/YYYYMM/YYYYMMDD`. Read `joint-fit.h5` for the estimates and formal errors, `geometry.txt` for the timing assumptions and `echo-delay.h5` for the measured echo offsets. An absent remote station directory is recorded as `YYYYMMDD.no-remote`.

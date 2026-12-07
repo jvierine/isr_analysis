@@ -447,6 +447,12 @@ impl Problem {
             if derivatives { x.len() } else { 0 },
         );
         for (cell, (pred, deriv)) in self.cells.iter().zip(pieces) {
+            // All lag and gate contributions from one source cell share its composition.
+            let composition_derivatives = cell.composition.as_ref().filter(|_| derivatives).map(|(shape, z)| {
+                let (_, dh) = shape.evaluate(*z, [x[4], x[10]]);
+                let (_, dhe) = crate::h_transition::helium(*z, [x[17], x[23], x[29]]);
+                (dh, dhe)
+            });
             for (j, t) in cell.terms.iter().enumerate() {
                 let m = t.measurement;
                 prediction[2 * m] += pred[j].re;
@@ -463,13 +469,11 @@ impl Problem {
                             }
                         }
                     }
-                    if let Some((shape, z)) = &cell.composition {
-                        let (_, dh) = shape.evaluate(*z, [x[4], x[10]]);
+                    if let Some((dh, dhe)) = composition_derivatives {
                         for (column, w) in [(4, dh[0]), (10, dh[1])] {
                             jac[(2 * m, column)] += w * deriv[4][j].re;
                             jac[(2 * m + 1, column)] += w * deriv[4][j].im;
                         }
-                        let (_, dhe) = crate::h_transition::helium(*z, [x[17], x[23], x[29]]);
                         for (column, w) in [(17, dhe[0]), (23, dhe[1]), (29, dhe[2])] {
                             jac[(2 * m, column)] += w * deriv[5][j].re;
                             jac[(2 * m + 1, column)] += w * deriv[5][j].im;

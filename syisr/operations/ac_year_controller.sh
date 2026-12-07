@@ -9,6 +9,8 @@
 #   fit -> shared -> smooth -> cov
 #                           -> visit (needs smooth of the day and of its listed
 #                                     calendar neighbours, for the H+ time spline)
+# With TRI_BIN configured, each completed visit day also feeds a three-site fit.
+# Daily three-site outputs are published under exports/tristatic/YYYYMM/.
 # shared is the first 30 min sweep; smooth repeats it with the temporal H+
 # prior from the first sweep's neighbouring windows.
 # and a monthly export once every listed day of a month is finished.
@@ -51,6 +53,7 @@ done_() { case $1 in
   fit) [ -f "$R/$2-v3all/COMPLETE" ];; shared) [ -f "$R/$2-v3shared/COMPLETE" ];;
   smooth) [ -f "$R/$2-v3smooth/COMPLETE" ];;
   cov) [ -f "$R/$2-v3shared-cov/COMPLETE" ];; visit) [ -f "$R/$2-v3allvisit-joint/COMPLETE" ];;
+  tri) [ -f "$R/tristatic/$2/COMPLETE" ];;
   export) [ -f "$R/exports/$2.COMPLETE" ];; esac; }
 attempts() { cat "$R/state/$2.$1" 2>/dev/null || echo 0; }
 gave_up() { ! done_ "$1" "$2" && ! inq "y25$1-$2" && [ "$(attempts "$1" "$2")" -ge "$MAX_ATTEMPTS" ]; }
@@ -69,6 +72,7 @@ submit() { # stage key sbatch-resources...
 }
 eligible() { # stage day: prerequisites met, not finished, not queued, attempts left
   local s=$1 d=$2
+  if [ "$s" = tri ] && [ -f "$R/tristatic/$d/NO_REMOTE" ]; then return 1; fi
   [ -f "$R/PAUSE_$s" ] && return 1
   done_ "$s" "$d" && return 1
   inq "y25$s-$d" && return 1
@@ -78,6 +82,7 @@ eligible() { # stage day: prerequisites met, not finished, not queued, attempts 
     shared) done_ fit "$d";;
     smooth) done_ shared "$d";;
     cov) done_ smooth "$d";;
+    tri) done_ visit "$d";;
     visit)
       done_ smooth "$d" || return 1
       local x
@@ -90,8 +95,14 @@ eligible() { # stage day: prerequisites met, not finished, not queued, attempts 
 [ -f "$R/references/COMPLETE" ] || echo "waiting for IRI references"
 if [ -f "$R/references/COMPLETE" ]; then
   # Latest stages first so that started days finish before new ones begin.
+  if [ -n "${TRI_BIN:-}" ]; then
+    for d in "${days[@]}"; do
+      [ "$(nq tri)" -lt "${MAX_TRI:-1}" ] || break
+      eligible tri "$d" && submit tri "$d" -n1 -c "${TRI_CPUS:-4}" --mem=12G
+    done
+  fi
   for d in "${days[@]}"; do [ "$(nq visit)" -lt "$MAX_VISIT" ] || break
-    eligible visit "$d" && submit visit "$d" --ntasks=32 --cpus-per-task=2 --mem=60G; done
+    eligible visit "$d" && submit visit "$d" --ntasks="${VISIT_RANKS:-32}" --cpus-per-task="${VISIT_THREADS:-2}" --mem=60G; done
   for d in "${days[@]}"; do [ "$(nq cov)" -lt "$MAX_COV" ] || break
     eligible cov "$d" && submit cov "$d" --ntasks=12 --cpus-per-task=4 --mem=72G --nice=50; done
   for d in "${days[@]}"; do [ "$(nq smooth)" -lt "$MAX_SMOOTH" ] || break
@@ -118,12 +129,14 @@ fi
 # Status summary.
 {
   echo "updated $(date -u +%FT%TZ)  days ${#days[@]}"
-  for s in fit shared smooth cov visit; do
+  stages=(fit shared smooth cov visit); [ -z "${TRI_BIN:-}" ] || stages+=(tri)
+  for s in "${stages[@]}"; do
     c=0 f=0; for d in "${days[@]}"; do done_ $s "$d" && c=$((c + 1)); gave_up $s "$d" && f=$((f + 1)); done
     echo "$s complete $c failed $f queued $(nq $s)"
   done
+  if [ -n "${TRI_BIN:-}" ]; then echo "tri days without remote recordings $(find "$R/tristatic" -name NO_REMOTE 2>/dev/null | wc -l)"; fi
   echo "exports $(ls "$R"/exports/*.COMPLETE 2>/dev/null | wc -l)"
 } >"$R/status.txt"
 : >"$R/failed.txt"
-for d in "${days[@]}"; do for s in fit shared smooth cov visit; do gave_up $s "$d" && echo "$s $d" >>"$R/failed.txt"; done; done
+for d in "${days[@]}"; do for s in "${stages[@]}"; do gave_up $s "$d" && echo "$s $d" >>"$R/failed.txt"; done; done
 cat "$R/status.txt"
