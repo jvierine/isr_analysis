@@ -5,10 +5,10 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     ensure!(args.len() == 4, "expected OUTPUT MORNING EVENING UHF");
     let mut f = Figure::new(IntendedUse::Custom {
-        width_mm: 245.,
+        width_mm: 253.,
         font_pt: 10.,
     });
-    f.height_mm = 205.;
+    f.height_mm = 211.;
     for (row, (path, title)) in args[1..]
         .iter()
         .zip(["VHF morning", "VHF evening", "UHF CARES"])
@@ -66,7 +66,7 @@ fn main() -> Result<()> {
         }
     }
     f.labels.push(Label::new(
-        "Blue: converged interior fit. Rust red: bound hit or failed convergence.",
+        "Blue: converged interior fit. Red: bound hit or failed convergence.",
         124.,
         203.,
     ));

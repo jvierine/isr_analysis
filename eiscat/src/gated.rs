@@ -234,7 +234,7 @@ pub fn run(args: &[String]) -> Result<()> {
             p.te_k,
             p.velocity_m_s,
             fit.reduced_chi_square,
-            fit.active_bounds.len() as f64,
+            fit.active_bounds.iter().filter(|&&i| i < 4).count() as f64,
         ]);
         diagnostics.push((center, fit, problem.products, lags));
     }
