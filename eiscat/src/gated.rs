@@ -151,6 +151,7 @@ pub fn run(args: &[String]) -> Result<()> {
         let mut lags = Vec::new();
         let mut response_width: f64 = 0.;
         let mut ranges = Vec::new();
+        let mut inlier_counts = Vec::new();
         for &g in &block_groups {
             let samples: Vec<_> = (0..count[g] as usize)
                 .filter_map(|j| {
@@ -162,7 +163,7 @@ pub fn run(args: &[String]) -> Result<()> {
             if samples.is_empty() || accum[g] <= 0. {
                 continue;
             }
-            let values: Vec<_> = records
+            let mut values: Vec<_> = records
                 .iter()
                 .filter_map(|(record, tx, cal_temp)| {
                     let factor = if calibrated {
@@ -192,6 +193,15 @@ pub fn run(args: &[String]) -> Result<()> {
                     )
                 })
                 .collect();
+            // The VHF receiver's archived quadrature has the opposite sign.
+            // Apply the instrument convention before comparing to the response.
+            if expected == 28946 {
+                for v in &mut values {
+                    *v = v.conj();
+                }
+            }
+            values.retain(|v| v.re.is_finite() && v.im.is_finite());
+            reject_transients(&mut values);
             if values.len() < 4 {
                 continue;
             }
@@ -233,6 +243,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 sigma,
             });
             lags.push(lag[g]);
+            inlier_counts.push(values.len() as u64);
             ranges.extend(samples.iter().map(|&(_, r)| r));
             response_width = response_width.max(width[g] * unit_km);
         }
@@ -311,7 +322,7 @@ pub fn run(args: &[String]) -> Result<()> {
             fit.reduced_chi_square,
             fit.active_bounds.iter().filter(|&&i| i < 4).count() as f64,
         ]);
-        diagnostics.push((center, fit, problem.products, lags));
+        diagnostics.push((center, fit, problem.products, lags, inlier_counts));
     }
     ensure!(!diagnostics.is_empty(), "No fit gates");
     let out = File::create_excl(&args[1])?;
@@ -360,8 +371,11 @@ pub fn run(args: &[String]) -> Result<()> {
         .with_data(&[azimuth, elevation])
         .create("azimuth_elevation_deg")?;
     let gates = out.create_group("gates")?;
-    for (center, fit, observed, lags) in diagnostics {
+    for (center, fit, observed, lags, count) in diagnostics {
         let g = gates.create_group(&center.to_string())?;
+        g.new_dataset_builder()
+            .with_data(&count)
+            .create("inlier_record_count")?;
         g.new_dataset_builder()
             .with_data(&lags)
             .create("lag_seconds")?;
@@ -419,4 +433,23 @@ fn tromso_field(range_km: f64, azimuth: f64, elevation: f64) -> Result<(f64, f64
         .map(|i| ray[i] * (bn * n[i] + be * e[i] - bd * p[i] / radius))
         .sum::<f64>();
     Ok((b, (dot.abs() / b).min(1.).asin().to_degrees()))
+}
+
+// A conservative componentwise screen for impulsive interference. The
+// output retains the number of records contributing to every lag estimate.
+fn reject_transients(values: &mut Vec<C>) {
+    if values.len() < 12 {
+        return;
+    }
+    fn median(mut v: Vec<f64>) -> f64 {
+        v.sort_by(f64::total_cmp);
+        (v[(v.len() - 1) / 2] + v[v.len() / 2]) * 0.5
+    }
+    let re = median(values.iter().map(|v| v.re).collect());
+    let im = median(values.iter().map(|v| v.im).collect());
+    let sr = median(values.iter().map(|v| (v.re - re).abs()).collect()) * 1.4826;
+    let si = median(values.iter().map(|v| (v.im - im).abs()).collect()) * 1.4826;
+    values.retain(|v| {
+        (sr == 0. || (v.re - re).abs() <= 6. * sr) && (si == 0. || (v.im - im).abs() <= 6. * si)
+    });
 }
