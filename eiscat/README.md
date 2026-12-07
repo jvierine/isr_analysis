@@ -32,3 +32,13 @@ fixed O+ and a fixed Debye-shape density of 1e11 m^-3. The fitted amplitude
 has no absolute density calibration. Temperatures and spectral velocities
 are diagnostics pending transmitter/receiver calibration, response-sign and
 background checks. The receiver block index is zero based.
+
+BELLA fits extend to 700 km altitude, with 25 km bins and paired altitude and
+slant-range axes for the 30-degree beam. Set `EISCAT_IRI_DRIVER` and
+`EISCAT_IRI_DATA` to prescribe IRI composition. Build
+`iri_profile_driver.f90` against upstream IRI-2026 and point the data variable
+at its coefficients. The adapter evaluates IRI over Tromsø at the midpoint
+of each window and fixes the six ion fractions. HDF5 records the fractions
+per gate. This first implementation uses the Tromsø vertical IRI profile,
+so it does not capture composition changes along the oblique beam. Ne is
+fitted to the radar observations with the analytic radar equation.

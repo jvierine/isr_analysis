@@ -142,10 +142,14 @@ pub fn run(args: &[String]) -> Result<()> {
     let altitude = |r: f64| {
         (6371_f64.powi(2) + r * r + 2. * 6371. * r * elevation.to_radians().sin()).sqrt() - 6371.
     };
-    // F-region pilot: O+ only. Keep native range geometry separate from altitude.
+    let iri = match std::env::var_os("EISCAT_IRI_DRIVER") {
+        Some(driver) => Some(iri_profile(driver, date.as_ref().unwrap(), &timestamps)?),
+        None => None,
+    };
+    // Keep native range geometry separate from altitude.
     let mut rows = Vec::new();
     let mut diagnostics = Vec::new();
-    for center in (150..=500).step_by(25) {
+    for center in (150..=if expected == 28946 { 700 } else { 500 }).step_by(25) {
         let mut products = Vec::new();
         let mut terms = Vec::new();
         let mut lags = Vec::new();
@@ -273,6 +277,16 @@ pub fn run(args: &[String]) -> Result<()> {
             None,
         )?;
         theory.f = frequency.clone();
+        let fractions = match &iri {
+            Some(profile) => *profile
+                .get(&center)
+                .context("IRI omitted a fitted altitude")?,
+            None => [1., 0., 0., 0., 0., 0.],
+        };
+        let heavy = fractions[..4].iter().sum::<f64>();
+        if heavy > 0. {
+            theory.heavy_ion_fractions = std::array::from_fn(|i| fractions[i] / heavy);
+        }
         let problem = Problem {
             coordinate_priors: vec![],
             frequency_hz: frequency.clone(),
@@ -297,11 +311,19 @@ pub fn run(args: &[String]) -> Result<()> {
             ti_k: 1000.,
             te_k: 1500.,
             velocity_m_s: 0.,
-            h_fraction: 0.,
-            he_fraction: 0.,
-            o_fraction: 1.,
+            h_fraction: fractions[4],
+            he_fraction: fractions[5],
+            o_fraction: heavy,
         };
-        let fit = problem.solve_with_tolerance(&[seed], 100, &[(4, 0.), (5, 0.)], 0.005)?;
+        let fit = problem.solve_with_tolerance(
+            &[seed],
+            100,
+            &[
+                (4, fractions[4]),
+                (5, fractions[5] / (1. - fractions[4]).max(1e-12)),
+            ],
+            0.005,
+        )?;
         let p = &fit.nodes[0];
         println!(
             "{center} km: Ti {:.0}, Te {:.0}, v {:.1}, {}",
@@ -322,7 +344,14 @@ pub fn run(args: &[String]) -> Result<()> {
             fit.reduced_chi_square,
             fit.active_bounds.iter().filter(|&&i| i < 4).count() as f64,
         ]);
-        diagnostics.push((center, fit, problem.products, lags, inlier_counts));
+        diagnostics.push((
+            center,
+            fit,
+            problem.products,
+            lags,
+            inlier_counts,
+            fractions,
+        ));
     }
     ensure!(!diagnostics.is_empty(), "No fit gates");
     let out = File::create_excl(&args[1])?;
@@ -371,8 +400,11 @@ pub fn run(args: &[String]) -> Result<()> {
         .with_data(&[azimuth, elevation])
         .create("azimuth_elevation_deg")?;
     let gates = out.create_group("gates")?;
-    for (center, fit, observed, lags, count) in diagnostics {
+    for (center, fit, observed, lags, count, fractions) in diagnostics {
         let g = gates.create_group(&center.to_string())?;
+        g.new_dataset_builder()
+            .with_data(&fractions)
+            .create("prescribed_O_NO_O2_N_H_He_fractions")?;
         g.new_dataset_builder()
             .with_data(&count)
             .create("inlier_record_count")?;
@@ -452,4 +484,52 @@ fn reject_transients(values: &mut Vec<C>) {
     values.retain(|v| {
         (sr == 0. || (v.re - re).abs() <= 6. * sr) && (si == 0. || (v.im - im).abs() <= 6. * si)
     });
+}
+
+fn iri_profile(
+    driver: std::ffi::OsString,
+    day: &[f64],
+    times: &[f64],
+) -> Result<std::collections::BTreeMap<i32, [f64; 6]>> {
+    let directory = std::env::var("EISCAT_IRI_DATA").context("Set EISCAT_IRI_DATA")?;
+    let middle = ((times.iter().copied().fold(f64::INFINITY, f64::min)
+        + times.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+        / 2.) as u32;
+    let mut args: Vec<_> = day.iter().map(|x| format!("{x:.0}")).collect();
+    args.extend([middle / 3600, middle / 60 % 60, middle % 60].map(|v| v.to_string()));
+    args.extend(["69.583", "19.21", "150", "700", "25"].map(str::to_owned));
+    args.push(directory);
+    let output = std::process::Command::new(driver).args(args).output()?;
+    ensure!(
+        output.status.success(),
+        "IRI failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut profile = std::collections::BTreeMap::new();
+    for line in String::from_utf8(output.stdout)?.lines() {
+        let Ok(row) = line
+            .split_whitespace()
+            .map(str::parse::<f64>)
+            .collect::<std::result::Result<Vec<_>, _>>()
+        else {
+            continue;
+        };
+        if row.len() != 12 || !(150. ..=700.).contains(&row[0]) {
+            continue;
+        }
+        let mut fractions = [5, 9, 8, 11, 6, 7].map(|i| row[i].max(0.));
+        let total = fractions.iter().sum::<f64>();
+        ensure!(
+            total.is_finite() && total > 0.,
+            "IRI returned invalid ion fractions"
+        );
+        fractions.iter_mut().for_each(|f| *f /= total);
+        profile.insert(row[0] as i32, fractions);
+    }
+    ensure!(
+        profile.len() == 23,
+        "Expected 23 IRI altitude rows, got {}",
+        profile.len()
+    );
+    Ok(profile)
 }

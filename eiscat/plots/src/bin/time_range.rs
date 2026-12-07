@@ -40,9 +40,15 @@ fn main() -> Result<()> {
     let time_edges: Vec<_> = (first..=last + 1)
         .map(|i| i as f64 * cadence as f64 / 3600.)
         .collect();
-    let vhf = record_date.as_ref().is_some_and(|d| d[2] == 5.);
+    let first_profile = hdf5::File::open(profiles.values().next().unwrap())?;
+    let vhf = (first_profile
+        .dataset("azimuth_elevation_deg")?
+        .read_raw::<f64>()?[1]
+        - 30.)
+        .abs()
+        < 0.05;
     let (lo, hi, step) = if vhf {
-        (137.5, 512.5, 25.)
+        (137.5, 712.5, 25.)
     } else {
         (50., 600., 10.)
     };
@@ -158,7 +164,7 @@ fn main() -> Result<()> {
         if vhf {
             let x = time_edges[nt];
             let dx = (x - time_edges[0]) * 0.014;
-            for range in [300., 450., 600., 750., 900.] {
+            for range in [300., 450., 600., 750., 900., 1050., 1200.] {
                 let altitude = ray_height(range, 30_f64.to_radians());
                 if altitude < lo || altitude > hi {
                     continue;
@@ -245,7 +251,7 @@ fn fill(
         } else {
             ray_height(center, elevation.to_radians())
         };
-        if !(137.5..512.5).contains(&height) {
+        if !(137.5..if altitude_axis { 712.5 } else { 512.5 }).contains(&height) {
             continue;
         }
         let index = r * nt + slot;
