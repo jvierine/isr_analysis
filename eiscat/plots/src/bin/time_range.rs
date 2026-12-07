@@ -35,8 +35,15 @@ fn main() -> Result<()> {
         }
     }
     ensure!(!profiles.is_empty(), "no fitted windows");
-    let first = *profiles.first_key_value().unwrap().0;
-    let last = *profiles.last_key_value().unwrap().0;
+    let full_day = std::env::var("EISCAT_FULL_UTC_DAY").as_deref() == Ok("1");
+    let (first, last) = if full_day {
+        (0, 86400 / cadence - 1)
+    } else {
+        (
+            *profiles.first_key_value().unwrap().0,
+            *profiles.last_key_value().unwrap().0,
+        )
+    };
     let time_edges: Vec<_> = (first..=last + 1)
         .map(|i| i as f64 * cadence as f64 / 3600.)
         .collect();
@@ -149,6 +156,8 @@ fn main() -> Result<()> {
         );
         if !bottom {
             axes.xticks.clear();
+        } else if full_day {
+            axes.xticks = (0..=8).map(|i| (3 * i) as f64).collect();
         }
         let mut p = Panel::new(Rect::new(23., y, 155., 46.), axes);
         p.pcolormesh(
