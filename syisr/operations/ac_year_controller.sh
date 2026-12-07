@@ -121,7 +121,7 @@ if [ -f "$R/references/COMPLETE" ]; then
   for d in "${days[@]}"; do done_ fit "$d" && ! finished "$d" && ahead=$((ahead + 1)); done
   for d in "${days[@]}"; do
     [ "$(nq fit)" -lt "$MAX_FIT" ] && [ $((ahead + $(nq fit))) -lt "$LOOKAHEAD" ] || break
-    eligible fit "$d" && submit fit "$d" --ntasks=48 --cpus-per-task=1 --mem=48G --nice=200
+    eligible fit "$d" && submit fit "$d" --ntasks="${GATED_RANKS:-48}" --cpus-per-task=1 --mem=48G --nice=200
   done
   for m in $(printf '%s\n' "${days[@]}" | cut -c1-6 | sort -u); do
     all=1
