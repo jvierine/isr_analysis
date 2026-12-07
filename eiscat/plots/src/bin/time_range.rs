@@ -73,7 +73,6 @@ fn main() -> Result<()> {
     });
     let calibrated =
         hdf5::File::open(profiles.values().next().unwrap())?.link_exists("electron_density_m3");
-    figure.height_mm = if calibrated { 236. } else { 185. };
     let date = record_date.unwrap();
     figure.labels.push(Label::new(
         format!("{:04}-{:02}-{:02} UTC", date[0], date[1], date[2]),
@@ -103,7 +102,12 @@ fn main() -> Result<()> {
             ),
         );
     }
+    if std::env::var("EISCAT_TEMPERATURES_ONLY").as_deref() == Ok("1") {
+        fields.retain(|(key, _, _)| matches!(*key, "electron_temperature_k" | "ion_temperature_k"));
+        fields.swap(0, 1);
+    }
     let panel_count = fields.len();
+    figure.height_mm = 32. + 51. * panel_count as f64;
     for (panel, (key, label, limits)) in fields.into_iter().enumerate() {
         let colors = if key == "spectral_velocity_m_s" {
             ColorMap::diverging()
@@ -158,6 +162,9 @@ fn main() -> Result<()> {
             axes.xticks.clear();
         } else if full_day {
             axes.xticks = (0..=8).map(|i| (3 * i) as f64).collect();
+        }
+        if vhf && panel_count == 2 {
+            axes.yticks = vec![150., 250., 350., 450., 550., 650., 750.];
         }
         let mut p = Panel::new(Rect::new(23., y, 155., 46.), axes);
         p.pcolormesh(
