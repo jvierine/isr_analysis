@@ -1,0 +1,10 @@
+[package]
+name = "eiscat-analysis"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+byteorder = "1"
+bzip2 = "0.5"
+num-complex = "0.4"

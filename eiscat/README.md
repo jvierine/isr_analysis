@@ -1,9 +1,14 @@
-Run `gated_fit` with MATLAB and EISCAT GUISDAP on the MATLAB path. Supply an
-extracted experiment directory, a new output directory, start and stop UTC
-vectors, and an integration duration in seconds. The fit uses GUISDAP's native
-range gates and writes its HDF5 plasma parameters, uncertainties and status.
+The EISCAT plasma analysis belongs here. GUISDAP is a reference for recorded
+formats, metadata, filters and experiment responses. The fit path uses Rust.
+Ruisdap on Avaruus is the viewer for exported products.
 
-For the December 2026 campaign, keep the two December 5 VHF BELLA runs separate
-(08:59–13:01 and 17:29–21:44 UTC, clipped to recorded coverage). The December 4
-CARES UHF BEATA run is a separate comparison (10:11–23:02 UTC). A 60 s integration
-is the initial setting. Review fit status before scientific use.
+`cargo run --manifest-path eiscat/Cargo.toml -- inspect FILE.mat.bz2` checks
+native records. Verified examples are BELLA 1.0 VHF (28,946 complex data
+values per record) and BEATA 2.3 UHF (321,319 complex data values per record).
+The existing Rust BEATA 2.2 fit uses a version-specific decoded lag address
+map and spectral response. Validate the maps, responses, range geometry and
+calibration for each of these versions before fitting plasma parameters.
+
+Revontuli data root: `/mnt/data/juha/eiscat/2026-12-04_05/`.
+December 5 BELLA VHF has two separate recordings. December 4 CARES BEATA UHF
+is a separate comparison. There is no December 5 UHF in the checked archive.

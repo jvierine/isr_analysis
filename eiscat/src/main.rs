@@ -1,0 +1,37 @@
+//! Inspect native EISCAT dumps before selecting an experiment response.
+mod mat4;
+
+use anyhow::{bail, Context, Result};
+use bzip2::read::BzDecoder;
+use std::{env, fs::File, io::Read};
+
+fn main() -> Result<()> {
+    let mut args = env::args().skip(1);
+    if args.next().as_deref() != Some("inspect") {
+        bail!("usage: eiscat-analysis inspect FILE.mat.bz2 ...");
+    }
+    let paths: Vec<_> = args.collect();
+    if paths.is_empty() {
+        bail!("provide at least one recording");
+    }
+    for path in paths {
+        let mut bytes = Vec::new();
+        BzDecoder::new(File::open(&path)?).read_to_end(&mut bytes)?;
+        let dump = mat4::parse(&bytes).with_context(|| path.clone())?;
+        let experiment = dump
+            .get("d_ExpInfo")
+            .context("missing experiment identity")?;
+        let block = dump.get("d_parbl").context("missing parameter block")?;
+        println!("{path}: {}", experiment.text());
+        println!("  UTC and integration: {:?}", block.real.get(..7));
+        for (name, array) in dump {
+            println!(
+                "  {name}: {} × {}, complex={}",
+                array.rows,
+                array.cols,
+                !array.imag.is_empty()
+            );
+        }
+    }
+    Ok(())
+}
