@@ -54,19 +54,39 @@ fn main() -> Result<()> {
             );
             for (i, (&x, &alt)) in values.iter().zip(&z).enumerate() {
                 let good = states[i] == b"converged" && bounds[i] == 0.;
-                let w = (limits[1] - limits[0]) * 0.012;
-                let mut mark = Line::new(
-                    vec![[x - w, alt], [x + w, alt]],
-                    if good { "#007082" } else { "#b55032" },
-                );
-                mark.width_pt = if good { 2.3 } else { 1.2 };
+                let color = if good { "#007082" } else { "#b55032" };
+                let errors = h
+                    .dataset(&format!(
+                        "gates/{alt}/conditional_standard_error_scaled_power_ti_te_v_h_he"
+                    ))?
+                    .read_raw::<f64>()?;
+                let sigma = errors[j + 1];
+                if good && sigma.is_finite() && sigma > 0. {
+                    let ends = [x - sigma, x + sigma];
+                    let mut bar = Line::new(
+                        vec![[ends[0].max(limits[0]), alt], [ends[1].min(limits[1]), alt]],
+                        color,
+                    );
+                    bar.width_pt = 0.75;
+                    p.push(Layer::Line(bar));
+                    for end in ends
+                        .into_iter()
+                        .filter(|end| (limits[0]..=limits[1]).contains(end))
+                    {
+                        let mut cap = Line::new(vec![[end, alt - 3.], [end, alt + 3.]], color);
+                        cap.width_pt = 0.75;
+                        p.push(Layer::Line(cap));
+                    }
+                }
+                let mut mark = Line::new(vec![[x, alt - 3.5], [x, alt + 3.5]], color);
+                mark.width_pt = 2.;
                 p.push(Layer::Line(mark));
             }
             f.panels.push(p);
         }
     }
     f.labels.push(Label::new(
-        "Blue: converged interior fit. Red: bound hit or failed convergence.",
+        r"Bars: conditional $\pm1\sigma$. Red: bound hit or failed convergence.",
         124.,
         203.,
     ));
