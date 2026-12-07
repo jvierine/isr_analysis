@@ -87,8 +87,8 @@ fn make_plan(
     codes: &[Vec<f64>],
     el: f64,
     layout: &Layout,
+    native_prefix: usize,
 ) -> (Vec<Vec<Coeff>>, Vec<crate::grid::GateBin>) {
-    let n = layout.samples;
     let grid = crate::grid::build_layout(
         el,
         crate::grid::maximum_altitude_km(),
@@ -96,11 +96,11 @@ fn make_plan(
         layout.sample_period_s,
         layout.cells(),
     );
-    let plans = grid
+    let plans = grid[native_prefix..]
         .iter()
         .flat_map(|gate| {
             (1..=NL)
-                .map(move |lag| gate_coefficients(codes, n, &gate.native_cells, &gate.weights, lag))
+                .map(move |lag| gate_coefficients(codes, &gate.native_cells, &gate.weights, lag))
         })
         .collect();
     (plans, grid)
@@ -108,18 +108,20 @@ fn make_plan(
 
 fn gate_coefficients(
     codes: &[Vec<f64>],
-    n: usize,
     cells: &[usize],
     weights: &[f64],
     lag: usize,
 ) -> Vec<Coeff> {
     let nk = codes.len();
-    let mut coeff = vec![0f64; nk * n];
     // A 32-code (weak) cycle cancels only whole-baud cross terms: no
     // half-baud (odd sample) lag estimates are formed.
     if nk == 32 && lag % 2 == 1 {
         return vec![];
     }
+    // A gate uses only the samples spanned by its cells and one coded pulse.
+    let start = 2 * cells[0];
+    let n = 2 * (cells[cells.len() - 1] - cells[0]) + 64;
+    let mut coeff = vec![0f64; nk * n];
     let branches: Vec<_> = [(0, lag / 2), (1, (lag + 1) / 2)]
         .into_iter()
         .filter(|(_, l)| *l > 0)
@@ -128,7 +130,7 @@ fn gate_coefficients(
         let factor = (if lag % 2 == 1 { 2. } else { 1. }) / (branches.len() * nk * (32 - l)) as f64;
         for b in 0..32 - l {
             for (j, weight) in cells.iter().zip(weights) {
-                let k = j * 2 + b * 2 + a;
+                let k = j * 2 - start + b * 2 + a;
                 for c in 0..nk {
                     coeff[c * n + k] += factor * weight * codes[c][b] * codes[c][b + l];
                 }
@@ -141,7 +143,7 @@ fn gate_coefficients(
         .filter(|(_, w)| w.abs() > 1e-14)
         .map(|(j, w)| Coeff {
             p: j / n,
-            k: j % n,
+            k: start + j % n,
             w,
         })
         .collect()
@@ -149,14 +151,21 @@ fn gate_coefficients(
 type PlanData = (Vec<Vec<Coeff>>, Vec<crate::grid::GateBin>);
 #[cfg(test)]
 fn plan(codes: &[Vec<f64>], el: f64) -> std::sync::Arc<PlanData> {
-    plan_layout(codes, el, &Layout::ac_100khz())
+    plan_layout(codes, el, &Layout::ac_100khz(), 0)
 }
-fn plan_layout(codes: &[Vec<f64>], el: f64, layout: &Layout) -> std::sync::Arc<PlanData> {
+fn plan_layout(
+    codes: &[Vec<f64>],
+    el: f64,
+    layout: &Layout,
+    native_prefix: usize,
+) -> std::sync::Arc<PlanData> {
     use std::collections::BTreeMap;
     use std::hash::{Hash, Hasher};
     use std::sync::{Arc, Mutex, OnceLock};
     static CACHE: OnceLock<Mutex<BTreeMap<(u64, u64), Arc<PlanData>>>> = OnceLock::new();
     let mut hash = std::collections::hash_map::DefaultHasher::new();
+    native_prefix.hash(&mut hash);
+    crate::grid::maximum_altitude_km().to_bits().hash(&mut hash);
     layout.samples.hash(&mut hash);
     layout.sample_period_s.to_bits().hash(&mut hash);
     layout.first_sample_delay_s.to_bits().hash(&mut hash);
@@ -177,7 +186,7 @@ fn plan_layout(codes: &[Vec<f64>], el: f64, layout: &Layout) -> std::sync::Arc<P
     }
     cache
         .entry(key)
-        .or_insert_with(|| Arc::new(make_plan(codes, el, layout)))
+        .or_insert_with(|| Arc::new(make_plan(codes, el, layout, native_prefix)))
         .clone()
 }
 /// On a native grid every gate uses the same signed code weights. Form each
@@ -188,6 +197,7 @@ fn native_lags(
     codes: &[Vec<f64>],
     first: usize,
     gates: usize,
+    output_gates: usize,
     samples: usize,
     cycles: usize,
     voltage: &[C32],
@@ -200,7 +210,7 @@ fn native_lags(
     valid: &mut [bool],
 ) {
     let weights: Vec<_> = (1..=NL)
-        .map(|lag| gate_coefficients(codes, 64, &[0], &[1.], lag))
+        .map(|lag| gate_coefficients(codes, &[0], &[1.], lag))
         .collect();
     let mut products = vec![C::default(); samples];
     let mut rejected = vec![0u8; samples];
@@ -220,7 +230,8 @@ fn native_lags(
                     last_code = Some(coeff.p);
                     let base = (cycle * codes.len() + coeff.p) * samples;
                     let mean_base = coeff.p * samples;
-                    for k in 2 * first..samples - lag {
+                    let stop = (2 * (first + gates - 1) + 64 - lag).min(samples - lag);
+                    for k in 2 * first..stop {
                         let i = base + k;
                         let j = i + lag;
                         let subtract = support[k] || support[k + lag];
@@ -254,7 +265,7 @@ fn native_lags(
                 }
             }
             for g in 0..gates {
-                let index = (cycle * gates + g) * NL + l;
+                let index = (cycle * output_gates + g) * NL + l;
                 values[index] = [sums[g].re, sums[g].im];
                 valid[index] = bad[g] == 0;
             }
@@ -413,14 +424,16 @@ pub fn decode_frames(
     // A native gate translates a single range response by two samples. Wide
     // gates still use their individually weighted coefficients.
     let first = grid[0].native_cells[0];
-    if grid
+    let native_prefix = grid
         .iter()
         .enumerate()
-        .all(|(i, g)| g.native_cells == [first + i] && g.weights == [1.0])
-    {
+        .take_while(|(i, g)| g.native_cells == [first + i] && g.weights == [1.0])
+        .count();
+    if native_prefix > 0 {
         native_lags(
             codes,
             first,
+            native_prefix,
             ng,
             n,
             nc,
@@ -433,8 +446,9 @@ pub fn decode_frames(
             &mut values,
             &mut valid,
         );
-    } else {
-        let cached = plan_layout(codes, d.el, layout);
+    }
+    if native_prefix < ng {
+        let cached = plan_layout(codes, d.el, layout, native_prefix);
         let (plans, _) = cached.as_ref();
         for cycle in 0..nc {
             for (gate, coeff) in plans.iter().enumerate() {
@@ -465,7 +479,7 @@ pub fn decode_frames(
                     }
                     sum += (product - noise[l]) * a.w;
                 }
-                let idx = cycle * ng * NL + gate;
+                let idx = (cycle * ng + native_prefix) * NL + gate;
                 values[idx] = [sum.re, sum.im];
                 valid[idx] = good;
             }
@@ -536,12 +550,14 @@ mod native_tests {
             let noise: Vec<_> = (0..=NL)
                 .map(|l| C::new(l as f64 * 0.1, -(l as f64) * 0.02))
                 .collect();
-            let mut a = vec![[0.; 2]; cycles * gates * NL];
+            let output_gates = gates + 3; // Three wide gates follow the native prefix.
+            let mut a = vec![[0.; 2]; cycles * output_gates * NL];
             let mut accepted = vec![false; a.len()];
             native_lags(
                 codes,
                 first,
                 gates,
+                output_gates,
                 n,
                 cycles,
                 &x,
@@ -555,7 +571,7 @@ mod native_tests {
             );
             for g in 0..gates {
                 for lag in 1..=NL {
-                    let coeffs = gate_coefficients(codes, n, &[first + g], &[1.], lag);
+                    let coeffs = gate_coefficients(codes, &[first + g], &[1.], lag);
                     for cy in 0..cycles {
                         let mut sum = C::default();
                         let mut good = !coeffs.is_empty();
@@ -578,7 +594,7 @@ mod native_tests {
                             };
                             sum += (p - noise[lag]) * c.w;
                         }
-                        let idx = (cy * gates + g) * NL + lag - 1;
+                        let idx = (cy * output_gates + g) * NL + lag - 1;
                         assert_eq!(a[idx], [sum.re, sum.im]);
                         assert_eq!(accepted[idx], good);
                     }
@@ -630,7 +646,7 @@ mod native_tests {
             first_sample_delay_s: 475e-6,
             quiet: (1725, 1775),
         };
-        let p = plan_layout(&c, 90., &layout);
+        let p = plan_layout(&c, 90., &layout, 0);
         let (plans, grid) = p.as_ref();
         let bottom = &grid[5];
         assert!((bottom.upper_altitude_km - bottom.lower_altitude_km - 1.49896229).abs() < 1e-8);
@@ -675,7 +691,7 @@ mod native_tests {
             first_sample_delay_s: 475e-6,
             quiet: (1725, 1775),
         };
-        let p = plan_layout(&c, 90., &layout);
+        let p = plan_layout(&c, 90., &layout, 0);
         let (plans, grid) = p.as_ref();
         for g in [0, grid.len() / 2, grid.len() - 1] {
             for lag in 1..=NL {

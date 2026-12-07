@@ -363,6 +363,7 @@ struct Site3 {
     theory: Theory,
     k_enu: [f64; 3],
     h2: Vec<f64>,
+    lag_phases: Vec<C>,
     data: Vec<C>,
     se: Vec<[f64; 2]>,
     whiten: DMatrix<f64>,
@@ -371,11 +372,12 @@ fn model(s: &Site3, x: &[f64], h: f64, ne: f64, nl: usize, amp: f64) -> Vec<C> {
     let v = x[2] * s.k_enu[0] + x[3] * s.k_enu[1] + x[4] * s.k_enu[2];
     let spec = s.theory.spectrum(x[0].exp(), x[1].exp(), v, h, 0., ne);
     let df = s.theory.f[1] - s.theory.f[0];
-    (1..=nl).map(|l| {
-        let tau = l as f64 * 1e-5;
+    let nf = spec.len();
+    s.lag_phases.chunks_exact(nf).take(nl).map(|row| {
         let mut z = C::default();
-        for (j, &f) in s.theory.f.iter().enumerate() {
-            z += C::from_polar(spec[j] * s.h2[j] * df, -std::f64::consts::TAU * f * tau);
+        for (j, phase) in row.iter().enumerate() {
+            let power = spec[j] * s.h2[j] * df;
+            z += C::new(power * phase.re, power * phase.im);
         }
         z * amp
     }).collect()
@@ -581,7 +583,14 @@ fn fit(out: &str, steer: f64, delays: [f64; 2], sanya_root: &str, joint_root: &s
                     let z: C = fir.iter().map(|(t, v)| *v * C::from_polar(1., -std::f64::consts::TAU * f * t)).sum();
                     z.norm_sqr()
                 }).collect();
-                s3.push(Site3 { theory, k_enu: sct.k_enu, h2, data, se, whiten });
+                // Lag and frequency do not change during the temperature and velocity fit.
+                let mut lag_phases = Vec::with_capacity(nl * theory.f.len());
+                for lag in 1..=nl {
+                    let tau = lag as f64 * 1e-5;
+                    lag_phases.extend(theory.f.iter().map(|&f|
+                        C::from_polar(1., -std::f64::consts::TAU * f * tau)));
+                }
+                s3.push(Site3 { theory, k_enu: sct.k_enu, h2, lag_phases, data, se, whiten });
             }
             // No detectable ionospheric signal at any site: nothing is reported.
             let lag1: Vec<f64> = s3.iter().map(|s| s.data[0].re / s.se[0][0]).collect();
