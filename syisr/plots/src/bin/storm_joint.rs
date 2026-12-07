@@ -7,7 +7,7 @@
 //! windows; about 700 for one 60 s visit per 11 min beam cycle); longer gaps
 //! stay blank. Altitude cells are the stored native/adaptive gate edges; no
 //! interpolation. QUIET_DAYS (comma-separated YYYYMMDD, UTC days) are only
-//! recorded in the HDF5 product. H+ is zero at and below
+//! recorded in the HDF5 product. Use none if no quiet reference is selected. H+ is zero at and below
 //! 500 km by model construction and is drawn as such. Profiles whose optimizer
 //! did not converge are kept and counted. Labels use China local time (UTC+8).
 //! STORM_MARK_ALT_KM="centre[,low,high]" marks an altitude (solid) and an
@@ -35,7 +35,7 @@ fn main() -> Result<()> {
         "storm_joint OUT_PREFIX QUIET_DAYS SPAN_START SPAN_DAYS MAX_CELL_S JOINT_ROOT..."
     );
     let out = &a[1];
-    let quiet: Vec<i64> = a[2].split(',').map(day).collect::<Result<_>>()?;
+    let quiet: Vec<i64> = if a[2] == "none" { vec![] } else { a[2].split(',').map(day).collect::<Result<_>>()? };
     // Span start at local midnight of SPAN_START (UTC+8).
     let t0 = day(&a[3])? - LOCAL_S;
     // SPAN_DAYS may be fractional (e.g. 6.34 to end at 08 LT, 00 UTC).
@@ -179,10 +179,15 @@ fn main() -> Result<()> {
     let top = 1400f64.min(*ye.last().unwrap());
     ye.truncate(ye.iter().position(|z| *z >= top).map_or(ye.len(), |i| i + 1));
     let ngd = ye.len() - 1;
-    // Noon ticks are labelled up to five days; longer spans show them as minor ticks.
-    let half_day = ndays <= 5.;
-    let ticks: Vec<f64> = (0..=(2. * ndays).floor() as i64).map(|i| i as f64 * 0.5).filter(|d| half_day || d.fract() == 0.).collect();
-    let noon: Vec<f64> = if half_day { vec![] } else { (0..ndays.ceil() as i64).map(|i| i as f64 + 0.5).filter(|d| *d <= ndays).collect() };
+    // At article width about eight date labels fit. Keep the intervening
+    // midnights as minor ticks on the fortnight and monthly views.
+    let step = if ndays <= 5. { 0.5 } else { (ndays / 8.).ceil() };
+    let ticks: Vec<f64> = (0..=(ndays / step).floor() as usize).map(|i| i as f64 * step).collect();
+    let minor_step = if step <= 1. { 0.5 } else { 1. };
+    let minor_ticks: Vec<f64> = (0..=(ndays / minor_step).floor() as usize)
+        .map(|i| i as f64 * minor_step)
+        .filter(|d| !ticks.contains(d))
+        .collect();
     let labels: Vec<String> = ticks
         .iter()
         .map(|d| {
@@ -227,7 +232,7 @@ fn main() -> Result<()> {
             r"$h\;[\mathrm{km}]$",
         );
         ax.xticks = ticks.clone();
-        ax.xminor_ticks = noon.clone();
+        ax.xminor_ticks = minor_ticks.clone();
         ax.xticklabels = Some(labels.clone());
         let mut p = Panel::new(Rect::new(20., y, 130., hgt), ax);
         p.push(Layer::Pcolormesh(Field::new(xe.clone(), ye.clone(), cells, scale)?));

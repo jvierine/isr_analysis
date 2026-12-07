@@ -38,10 +38,13 @@ fn main() -> Result<()> {
                 .to_string()
         })
         .collect();
-    let date = DateTime::<Utc>::from_timestamp(start, 0)
-        .unwrap()
-        .format("%d %B %Y");
-    let xlabel = format!("{date} (UTC)");
+    let first_day = DateTime::<Utc>::from_timestamp(start, 0).unwrap().date_naive();
+    let last_day = DateTime::<Utc>::from_timestamp(end, 0).unwrap().date_naive();
+    let xlabel = if first_day == last_day {
+        format!("{} (UTC)", first_day.format("%d %B %Y"))
+    } else {
+        format!("{} to {} (UTC)", first_day.format("%d %b %Y"), last_day.format("%d %b %Y"))
+    };
     let mut fig = Figure::new(IntendedUse::ArticleWide);
     fig.height_mm = 127.;
     for (row, (key, label)) in [
