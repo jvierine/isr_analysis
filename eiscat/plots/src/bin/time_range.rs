@@ -31,10 +31,19 @@ fn main() -> Result<()> {
     let first = *profiles.first_key_value().unwrap().0;
     let last = *profiles.last_key_value().unwrap().0;
     let time_edges: Vec<_> = (first..=last + 1).map(|i| i as f64 / 20.).collect();
-    let range_edges: Vec<_> = (0..=100).map(|i| i as f64 * 10.).collect();
+    let vhf = record_date.as_ref().is_some_and(|d| d[2] == 5.);
+    let (lo, hi, step) = if vhf {
+        (137.5, 512.5, 25.)
+    } else {
+        (50., 600., 10.)
+    };
+    let range_edges: Vec<_> = (0..=((hi - lo) / step) as usize)
+        .map(|i| lo + i as f64 * step)
+        .collect();
+    let nr = range_edges.len() - 1;
     let nt = last - first + 1;
     let mut figure = Figure::new(IntendedUse::Custom {
-        width_mm: 223.,
+        width_mm: 252.,
         font_pt: 10.,
     });
     let calibrated =
@@ -70,85 +79,184 @@ fn main() -> Result<()> {
         );
     }
     for (panel, (key, label, limits)) in fields.into_iter().enumerate() {
-        let scale = figure.scale(Scale::new(
-            limits,
+        let colors = if key == "spectral_velocity_m_s" {
+            ColorMap::diverging()
+        } else {
+            ColorMap::storm()
+        };
+        let muted = ColorMap::new(
+            (0..256)
+                .map(|i| {
+                    colors
+                        .sample(i as f64 / 255.)
+                        .map(|v| 0.55 * v as f64 / 255. + 0.45 * 0.69)
+                })
+                .collect(),
+        )?;
+        let scale = figure.scale(Scale::new(limits, Normalization::Linear, colors)?);
+        let flagged_scale = figure.scale(Scale::new(limits, Normalization::Linear, muted)?);
+        let gray_scale = figure.scale(Scale::new(
+            [0., 1.],
             Normalization::Linear,
-            if key == "spectral_velocity_m_s" {
-                ColorMap::diverging()
-            } else {
-                ColorMap::storm()
-            },
+            ColorMap::new(vec![[0.82; 3]; 2])?,
         )?);
-        let mut grid = vec![f64::NAN; 100 * nt];
+        let mut grid = vec![f64::NAN; nr * nt];
+        let mut flagged = grid.clone();
+        let mut unavailable = grid.clone();
         for (&slot, path) in &profiles {
-            fill(path, key, slot - first, nt, &mut grid)?;
+            fill(
+                path,
+                key,
+                slot - first,
+                nt,
+                &range_edges,
+                vhf,
+                &mut grid,
+                &mut flagged,
+                &mut unavailable,
+            )?;
         }
         let y = 12. + panel as f64 * 60.;
         let mut p = Panel::new(
             Rect::new(23., y, 155., 46.),
             Axes::new(
                 [time_edges[0], *time_edges.last().unwrap()],
-                [0., 1000.],
+                [lo, hi],
                 "UTC hour",
-                "Slant range (km)",
+                if vhf {
+                    "Altitude (km)"
+                } else {
+                    "Slant range (km)"
+                },
             ),
         );
+        p.pcolormesh(
+            time_edges.clone(),
+            range_edges.clone(),
+            unavailable,
+            gray_scale,
+        )?;
+        p.pcolormesh(
+            time_edges.clone(),
+            range_edges.clone(),
+            flagged,
+            flagged_scale,
+        )?;
         p.pcolormesh(time_edges.clone(), range_edges.clone(), grid, scale)?;
+        if vhf {
+            let x = time_edges[nt];
+            let dx = (x - time_edges[0]) * 0.014;
+            for range in [300., 450., 600., 750., 900.] {
+                let altitude = ray_height(range, 30_f64.to_radians());
+                if altitude < lo || altitude > hi {
+                    continue;
+                }
+                p.push(Layer::Line(Line::new(
+                    vec![[x - dx, altitude], [x, altitude]],
+                    "#323232",
+                )));
+                figure.labels.push(Label::new(
+                    format!("{range:.0}"),
+                    183.,
+                    y + 46. * (hi - altitude) / (hi - lo),
+                ));
+            }
+            let mut label = Label::new("Slant range (km)", 195., y + 23.);
+            label.rotation = -90.;
+            figure.labels.push(label);
+        }
         figure.panels.push(p);
         figure.colorbars.push(Colorbar::new(
-            Rect::new(182., y, 3., 46.),
+            Rect::new(if vhf { 205. } else { 182. }, y, 3., 46.),
             scale,
             label,
             vec![limits[0], (limits[0] + limits[1]) / 2., limits[1]],
         ));
     }
+    figure.labels.push(Label::new(
+        "Muted: uncertain fit. Gray: gate without a finite estimate.",
+        124.,
+        figure.height_mm - 3.,
+    ));
     figure.save(&args[0])
 }
 
-fn fill(path: &Path, key: &str, slot: usize, nt: usize, grid: &mut [f64]) -> Result<()> {
+fn ray_height(range: f64, elevation: f64) -> f64 {
+    (6371_f64.powi(2) + range * range + 2. * 6371. * range * elevation.sin()).sqrt() - 6371.
+}
+
+fn fill(
+    path: &Path,
+    key: &str,
+    slot: usize,
+    nt: usize,
+    edges: &[f64],
+    altitude_axis: bool,
+    grid: &mut [f64],
+    flagged: &mut [f64],
+    unavailable: &mut [f64],
+) -> Result<()> {
     let h = hdf5::File::open(path)?;
     let read = |name: &str| h.dataset(name)?.read_raw::<f64>();
     let altitude = read("altitude_km")?;
     let values = read(key)?;
-    let bounds = read("active_bounds")?;
-    let elevation = read("azimuth_elevation_deg")?[1].to_radians();
-    // Invert the fitter's ray geometry at each display cell. Use the actual
-    // 25 km fit boundaries; a sample-weighted range centroid is not an edge.
-    for r in 0..100 {
-        let center = (r as f64 + 0.5) * 10.;
-        let height = (6371_f64.powi(2) + center * center + 2. * 6371. * center * elevation.sin())
-            .sqrt()
-            - 6371.;
+    let elevation = read("azimuth_elevation_deg")?[1];
+    if altitude_axis {
+        ensure!(
+            (elevation - 30.).abs() < 0.05,
+            "VHF right axis assumes 30 degree elevation"
+        );
+    }
+    let field = match key {
+        "electron_density_m3" => 0,
+        "ion_temperature_k" => 1,
+        "electron_temperature_k" => 2,
+        _ => 3,
+    };
+    let mut good = Vec::new();
+    for (i, z) in altitude.iter().enumerate() {
+        let group = h.group(&format!("gates/{z}"))?;
+        let status = group.dataset("status_utf8")?.read_raw::<u8>()?;
+        let se = group
+            .dataset("conditional_standard_error_scaled_power_ti_te_v_h_he")?
+            .read_raw::<f64>()?[field];
+        good.push(
+            status == b"converged"
+                && se.is_finite()
+                && (field != 0 || se * 1e11 <= 0.5 * values[i]),
+        );
+    }
+    for (r, pair) in edges.windows(2).enumerate() {
+        let center = (pair[0] + pair[1]) * 0.5;
+        let height = if altitude_axis {
+            center
+        } else {
+            ray_height(center, elevation.to_radians())
+        };
+        if !(137.5..512.5).contains(&height) {
+            continue;
+        }
+        let index = r * nt + slot;
         let Some(i) = altitude
             .iter()
             .position(|z| height >= z - 12.5 && height < z + 12.5)
         else {
+            unavailable[index] = 0.;
             continue;
         };
-        if bounds[i] > 0. {
-            continue;
-        }
-        let status = h
-            .dataset(&format!("gates/{}/status_utf8", altitude[i]))?
-            .read_raw::<u8>()?;
-        if status == b"converged" {
-            let v = values[i];
-            grid[r * nt + slot] = if key == "electron_density_m3" {
-                let se = h
-                    .dataset(&format!(
-                        "gates/{}/conditional_standard_error_scaled_power_ti_te_v_h_he",
-                        altitude[i]
-                    ))?
-                    .read_raw::<f64>()?[0]
-                    * 1e11;
-                if v > 0. && se.is_finite() && se / v <= 0.5 {
-                    v.log10()
-                } else {
-                    f64::NAN
-                }
+        let value = if field == 0 {
+            values[i].log10()
+        } else {
+            values[i]
+        };
+        if value.is_finite() {
+            if good[i] {
+                grid[index] = value;
             } else {
-                v
-            };
+                flagged[index] = value;
+            }
+        } else {
+            unavailable[index] = 0.;
         }
     }
     Ok(())
