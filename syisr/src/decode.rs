@@ -96,48 +96,55 @@ fn make_plan(
         layout.sample_period_s,
         layout.cells(),
     );
-    let mut plans = vec![];
-    for gate in &grid {
-        for lag in 1..=NL {
-            let nk = codes.len();
-            let mut coeff = vec![0f64; nk * n];
-            // A 32-code (weak) cycle cancels only whole-baud cross terms: no
-            // half-baud (odd sample) lag estimates are formed.
-            if nk == 32 && lag % 2 == 1 {
-                plans.push(vec![]);
-                continue;
-            }
-            let branches: Vec<_> = [(0, lag / 2), (1, (lag + 1) / 2)]
-                .into_iter()
-                .filter(|(_, l)| *l > 0)
-                .collect();
-            for (a, l) in &branches {
-                let factor =
-                    (if lag % 2 == 1 { 2. } else { 1. }) / (branches.len() * nk * (32 - l)) as f64;
-                for b in 0..32 - l {
-                    for (j, weight) in gate.native_cells.iter().zip(&gate.weights) {
-                        let k = j * 2 + b * 2 + a;
-                        for c in 0..nk {
-                            coeff[c * n + k] += factor * weight * codes[c][b] * codes[c][b + l];
-                        }
-                    }
+    let plans = grid
+        .iter()
+        .flat_map(|gate| {
+            (1..=NL)
+                .map(move |lag| gate_coefficients(codes, n, &gate.native_cells, &gate.weights, lag))
+        })
+        .collect();
+    (plans, grid)
+}
+
+fn gate_coefficients(
+    codes: &[Vec<f64>],
+    n: usize,
+    cells: &[usize],
+    weights: &[f64],
+    lag: usize,
+) -> Vec<Coeff> {
+    let nk = codes.len();
+    let mut coeff = vec![0f64; nk * n];
+    // A 32-code (weak) cycle cancels only whole-baud cross terms: no
+    // half-baud (odd sample) lag estimates are formed.
+    if nk == 32 && lag % 2 == 1 {
+        return vec![];
+    }
+    let branches: Vec<_> = [(0, lag / 2), (1, (lag + 1) / 2)]
+        .into_iter()
+        .filter(|(_, l)| *l > 0)
+        .collect();
+    for (a, l) in &branches {
+        let factor = (if lag % 2 == 1 { 2. } else { 1. }) / (branches.len() * nk * (32 - l)) as f64;
+        for b in 0..32 - l {
+            for (j, weight) in cells.iter().zip(weights) {
+                let k = j * 2 + b * 2 + a;
+                for c in 0..nk {
+                    coeff[c * n + k] += factor * weight * codes[c][b] * codes[c][b + l];
                 }
             }
-            plans.push(
-                coeff
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(_, w)| w.abs() > 1e-14)
-                    .map(|(j, w)| Coeff {
-                        p: j / n,
-                        k: j % n,
-                        w,
-                    })
-                    .collect(),
-            );
         }
     }
-    (plans, grid)
+    coeff
+        .into_iter()
+        .enumerate()
+        .filter(|(_, w)| w.abs() > 1e-14)
+        .map(|(j, w)| Coeff {
+            p: j / n,
+            k: j % n,
+            w,
+        })
+        .collect()
 }
 type PlanData = (Vec<Vec<Coeff>>, Vec<crate::grid::GateBin>);
 #[cfg(test)]
@@ -172,6 +179,87 @@ fn plan_layout(codes: &[Vec<f64>], el: f64, layout: &Layout) -> std::sync::Arc<P
         .entry(key)
         .or_insert_with(|| Arc::new(make_plan(codes, el, layout)))
         .clone()
+}
+/// On a native grid every gate uses the same signed code weights. Form each
+/// voltage product once for all gates that use it, then accumulate adjacent
+/// gates in parallel lanes. The sum within each gate retains pulse/sample order.
+#[allow(clippy::too_many_arguments)]
+fn native_lags(
+    codes: &[Vec<f64>],
+    first: usize,
+    gates: usize,
+    samples: usize,
+    cycles: usize,
+    voltage: &[C32],
+    mask: &[u8],
+    support: &[bool],
+    means: &[C],
+    counts: &[usize],
+    noise: &[C],
+    values: &mut [[f64; 2]],
+    valid: &mut [bool],
+) {
+    let weights: Vec<_> = (1..=NL)
+        .map(|lag| gate_coefficients(codes, 64, &[0], &[1.], lag))
+        .collect();
+    let mut products = vec![C::default(); samples];
+    let mut rejected = vec![0u8; samples];
+    let mut sums = vec![C::default(); gates];
+    let mut bad = vec![0u8; gates];
+    for cycle in 0..cycles {
+        for (l, coeffs) in weights.iter().enumerate() {
+            let lag = l + 1;
+            if coeffs.is_empty() {
+                continue;
+            }
+            sums.fill(C::default());
+            bad.fill(0);
+            let mut last_code = None;
+            for coeff in coeffs {
+                if last_code != Some(coeff.p) {
+                    last_code = Some(coeff.p);
+                    let base = (cycle * codes.len() + coeff.p) * samples;
+                    let mean_base = coeff.p * samples;
+                    for k in 2 * first..samples - lag {
+                        let i = base + k;
+                        let j = i + lag;
+                        let subtract = support[k] || support[k + lag];
+                        let nn = counts[mean_base + k].min(counts[mean_base + k + lag]);
+                        let invalid = mask[i] != 0 || mask[j] != 0 || (subtract && nn < 4);
+                        rejected[k] = u8::from(invalid);
+                        products[k] = if invalid {
+                            C::default()
+                        } else {
+                            let u = C::new(voltage[i].re as f64, voltage[i].im as f64);
+                            let v = C::new(voltage[j].re as f64, voltage[j].im as f64);
+                            let p = if subtract {
+                                (u - means[mean_base + k])
+                                    * (v - means[mean_base + k + lag]).conj()
+                                    * nn as f64
+                                    / (nn - 1) as f64
+                            } else {
+                                u * v.conj()
+                            };
+                            p - noise[lag]
+                        };
+                    }
+                }
+                let start = 2 * first + coeff.k;
+                let end = start + 2 * gates - 1;
+                let row = &products[start..end];
+                let flags = &rejected[start..end];
+                for (i, sum) in sums.iter_mut().enumerate() {
+                    *sum += row[2 * i] * coeff.w;
+                    bad[i] |= flags[2 * i];
+                }
+            }
+            for g in 0..gates {
+                let index = (cycle * gates + g) * NL + l;
+                values[index] = [sums[g].re, sums[g].im];
+                valid[index] = bad[g] == 0;
+            }
+        }
+    }
 }
 pub fn decode(d: &Dwell, codes: &[Vec<f64>], out: &Path, keepmask: bool) -> Result<ProductDwell> {
     let mut frames = vec![];
@@ -300,8 +388,17 @@ pub fn decode_frames(
             support[j] = true;
         }
     }
-    let cached = plan_layout(codes, d.el, layout);
-    let (plans, grid) = cached.as_ref();
+    let grid = crate::grid::build_layout(
+        d.el,
+        crate::grid::maximum_altitude_km(),
+        layout.first_sample_delay_s,
+        layout.sample_period_s,
+        layout.cells(),
+    );
+    ensure!(
+        !grid.is_empty(),
+        "no gates within the configured altitude limits"
+    );
     let ng = grid.len();
     let heights = grid.iter().map(|g| g.altitude_km).collect();
     let ranges = grid.iter().map(|g| g.slant_range_km).collect();
@@ -313,38 +410,65 @@ pub fn decode_frames(
     altitude_edges_km.push(grid.last().unwrap().upper_altitude_km);
     let mut values = vec![[0.; 2]; nc * ng * NL];
     let mut valid = vec![false; values.len()];
-    for cycle in 0..nc {
-        for (gate, coeff) in plans.iter().enumerate() {
-            let l = gate % NL + 1;
-            let mut sum = C::default();
-            let mut good = !coeff.is_empty();
-            for a in coeff {
-                let p = cycle * nk + a.p;
-                let i = p * n + a.k;
-                let j = i + l;
-                if mask[i] != 0 || mask[j] != 0 {
-                    good = false;
-                    continue;
-                }
-                let u = C::new(x[i].re as f64, x[i].im as f64);
-                let v = C::new(x[j].re as f64, x[j].im as f64);
-                let mut product = u * v.conj();
-                if support[a.k] || support[a.k + l] {
-                    let nn = mean_count[a.p * n + a.k].min(mean_count[a.p * n + a.k + l]);
-                    if nn < 4 {
+    // A native gate translates a single range response by two samples. Wide
+    // gates still use their individually weighted coefficients.
+    let first = grid[0].native_cells[0];
+    if grid
+        .iter()
+        .enumerate()
+        .all(|(i, g)| g.native_cells == [first + i] && g.weights == [1.0])
+    {
+        native_lags(
+            codes,
+            first,
+            ng,
+            n,
+            nc,
+            &x,
+            &mask,
+            &support,
+            &means,
+            &mean_count,
+            &noise,
+            &mut values,
+            &mut valid,
+        );
+    } else {
+        let cached = plan_layout(codes, d.el, layout);
+        let (plans, _) = cached.as_ref();
+        for cycle in 0..nc {
+            for (gate, coeff) in plans.iter().enumerate() {
+                let l = gate % NL + 1;
+                let mut sum = C::default();
+                let mut good = !coeff.is_empty();
+                for a in coeff {
+                    let p = cycle * nk + a.p;
+                    let i = p * n + a.k;
+                    let j = i + l;
+                    if mask[i] != 0 || mask[j] != 0 {
                         good = false;
                         continue;
                     }
-                    product = (u - means[a.p * n + a.k])
-                        * (v - means[a.p * n + a.k + l]).conj()
-                        * nn as f64
-                        / (nn - 1) as f64;
+                    let u = C::new(x[i].re as f64, x[i].im as f64);
+                    let v = C::new(x[j].re as f64, x[j].im as f64);
+                    let mut product = u * v.conj();
+                    if support[a.k] || support[a.k + l] {
+                        let nn = mean_count[a.p * n + a.k].min(mean_count[a.p * n + a.k + l]);
+                        if nn < 4 {
+                            good = false;
+                            continue;
+                        }
+                        product = (u - means[a.p * n + a.k])
+                            * (v - means[a.p * n + a.k + l]).conj()
+                            * nn as f64
+                            / (nn - 1) as f64;
+                    }
+                    sum += (product - noise[l]) * a.w;
                 }
-                sum += (product - noise[l]) * a.w;
+                let idx = cycle * ng * NL + gate;
+                values[idx] = [sum.re, sum.im];
+                valid[idx] = good;
             }
-            let idx = cycle * ng * NL + gate;
-            values[idx] = [sum.re, sum.im];
-            valid[idx] = good;
         }
     }
     let product = ProductDwell {
@@ -383,6 +507,85 @@ pub fn decode_frames(
 #[cfg(test)]
 mod native_tests {
     use super::*;
+    #[test]
+    fn translated_native_lags_match_each_gate_with_masks_and_clutter() {
+        let strong = phase(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/m32-reference.bc"
+        )))
+        .unwrap();
+        let (n, gates, first, cycles) = (84usize, 7, 2, 2);
+        for codes in [&strong[..32], &strong[..]] {
+            let nk = codes.len();
+            let x: Vec<_> = (0..n * nk * cycles)
+                .map(|i| {
+                    C32::new(
+                        ((i * 53 % 251) as f32 - 123.) * 0.7,
+                        ((i * 31 % 317) as f32 - 140.) * 0.3,
+                    )
+                })
+                .collect();
+            let mask: Vec<_> = (0..x.len()).map(|i| u8::from(i % 1427 == 3)).collect();
+            let ground: Vec<_> = (0..n).map(|k| (15..27).contains(&k)).collect();
+            let means: Vec<_> = (0..n * nk)
+                .map(|i| C::new((i % 7) as f64 / 3., -(i as f64) / 99.))
+                .collect();
+            let counts: Vec<_> = (0..n * nk)
+                .map(|i| if i % 1957 == 18 { 2 } else { 7 })
+                .collect();
+            let noise: Vec<_> = (0..=NL)
+                .map(|l| C::new(l as f64 * 0.1, -(l as f64) * 0.02))
+                .collect();
+            let mut a = vec![[0.; 2]; cycles * gates * NL];
+            let mut accepted = vec![false; a.len()];
+            native_lags(
+                codes,
+                first,
+                gates,
+                n,
+                cycles,
+                &x,
+                &mask,
+                &ground,
+                &means,
+                &counts,
+                &noise,
+                &mut a,
+                &mut accepted,
+            );
+            for g in 0..gates {
+                for lag in 1..=NL {
+                    let coeffs = gate_coefficients(codes, n, &[first + g], &[1.], lag);
+                    for cy in 0..cycles {
+                        let mut sum = C::default();
+                        let mut good = !coeffs.is_empty();
+                        for c in &coeffs {
+                            let k = c.p * n + c.k;
+                            let i = cy * nk * n + k;
+                            let sub = ground[c.k] || ground[c.k + lag];
+                            let nn = counts[k].min(counts[k + lag]);
+                            if mask[i] != 0 || mask[i + lag] != 0 || (sub && nn < 4) {
+                                good = false;
+                                continue;
+                            }
+                            let u = C::new(x[i].re as f64, x[i].im as f64);
+                            let v = C::new(x[i + lag].re as f64, x[i + lag].im as f64);
+                            let p = if sub {
+                                (u - means[k]) * (v - means[k + lag]).conj() * nn as f64
+                                    / (nn - 1) as f64
+                            } else {
+                                u * v.conj()
+                            };
+                            sum += (p - noise[lag]) * c.w;
+                        }
+                        let idx = (cy * gates + g) * NL + lag - 1;
+                        assert_eq!(a[idx], [sum.re, sum.im]);
+                        assert_eq!(accepted[idx], good);
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn homogeneous_acf_and_background_cancel_on_native_and_wide_gates() {
         let c = phase(Path::new(concat!(
@@ -460,9 +663,18 @@ mod native_tests {
 
     #[test]
     fn weak_32_code_cycle_decodes_whole_baud_lags_only() {
-        let all = phase(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/m32-reference.bc"))).unwrap();
+        let all = phase(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/m32-reference.bc"
+        )))
+        .unwrap();
         let c: Vec<Vec<f64>> = all[..32].to_vec();
-        let layout = Layout { samples: 1838, sample_period_s: 5e-6, first_sample_delay_s: 475e-6, quiet: (1725, 1775) };
+        let layout = Layout {
+            samples: 1838,
+            sample_period_s: 5e-6,
+            first_sample_delay_s: 475e-6,
+            quiet: (1725, 1775),
+        };
         let p = plan_layout(&c, 90., &layout);
         let (plans, grid) = p.as_ref();
         for g in [0, grid.len() / 2, grid.len() - 1] {
@@ -473,11 +685,18 @@ mod native_tests {
                     continue;
                 }
                 let raw: Vec<f64> = (0..32)
-                    .map(|code| (0..64 - lag).map(|s| c[code][s / 2] * c[code][(s + lag) / 2]).sum())
+                    .map(|code| {
+                        (0..64 - lag)
+                            .map(|s| c[code][s / 2] * c[code][(s + lag) / 2])
+                            .sum()
+                    })
                     .collect();
                 let estimate: f64 = coeff.iter().map(|a| a.w * raw[a.p]).sum();
                 let background: f64 = coeff.iter().map(|a| a.w).sum();
-                assert!((estimate - 2.).abs() < 1e-10, "gate{g} lag{lag}: {estimate}");
+                assert!(
+                    (estimate - 2.).abs() < 1e-10,
+                    "gate{g} lag{lag}: {estimate}"
+                );
                 // Unlike the full set, weak-subset weights need not sum to zero:
                 // uncoded stationary lag products (receiver noise) are removed by
                 // the explicit noise[l] subtraction before weighting, not by the code.
