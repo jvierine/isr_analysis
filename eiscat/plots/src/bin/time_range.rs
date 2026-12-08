@@ -88,10 +88,10 @@ fn main() -> Result<()> {
     let mut fields = vec![
         (
             "electron_temperature_k",
-            "Electron temperature (K)",
+            r"$T_e$ (K)",
             [0., 5000.],
         ),
-        ("ion_temperature_k", "Ion temperature (K)", [0., 3500.]),
+        ("ion_temperature_k", r"$T_i$ (K)", [0., 3500.]),
         (
             "spectral_velocity_m_s",
             r"LOS ion velocity (m s$^{-1}$)",
