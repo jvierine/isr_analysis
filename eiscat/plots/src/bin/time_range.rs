@@ -104,7 +104,7 @@ fn main() -> Result<()> {
             (
                 "electron_density_m3",
                 r"$\log_{10} N_e$ (m$^{-3}$)",
-                [10., 12.],
+                [if low_gates { 9. } else { 10. }, 12.],
             ),
         );
     }
@@ -209,7 +209,11 @@ fn main() -> Result<()> {
             Rect::new(if vhf { 205. } else { 182. }, y, 3., 46.),
             scale,
             label,
-            vec![limits[0], (limits[0] + limits[1]) / 2., limits[1]],
+            if key == "electron_density_m3" && low_gates {
+                vec![9., 10., 11., 12.]
+            } else {
+                vec![limits[0], (limits[0] + limits[1]) / 2., limits[1]]
+            },
         ));
     }
     figure.labels.push(Label::new(
