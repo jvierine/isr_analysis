@@ -86,15 +86,15 @@ fn main() -> Result<()> {
         6.,
     ));
     let mut fields = vec![
-        ("ion_temperature_k", "Ion temperature (K)", [0., 3500.]),
         (
             "electron_temperature_k",
             "Electron temperature (K)",
             [0., 5000.],
         ),
+        ("ion_temperature_k", "Ion temperature (K)", [0., 3500.]),
         (
             "spectral_velocity_m_s",
-            r"Spectral velocity (m s$^{-1}$)",
+            r"LOS ion velocity (m s$^{-1}$)",
             [-1000., 1000.],
         ),
     ];
@@ -107,10 +107,6 @@ fn main() -> Result<()> {
                 [10., 12.],
             ),
         );
-    }
-    if std::env::var("EISCAT_TEMPERATURES_ONLY").as_deref() == Ok("1") {
-        fields.retain(|(key, _, _)| matches!(*key, "electron_temperature_k" | "ion_temperature_k"));
-        fields.swap(0, 1);
     }
     let panel_count = fields.len();
     figure.height_mm = 32. + 51. * panel_count as f64;
@@ -171,8 +167,6 @@ fn main() -> Result<()> {
         }
         if low_gates {
             axes.yticks = vec![80., 150., 250., 350., 450., 550., 650., 750.];
-        } else if vhf && panel_count == 2 {
-            axes.yticks = vec![150., 250., 350., 450., 550., 650., 750.];
         }
         let mut p = Panel::new(Rect::new(23., y, 155., 46.), axes);
         p.pcolormesh(
