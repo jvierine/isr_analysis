@@ -213,6 +213,24 @@ pub fn run(args: &[String]) -> Result<()> {
         .copied()
         .chain((150..=if expected == 28946 { 750 } else { 500 }).step_by(25))
     {
+        // Resolve the narrow, collision-dominated 80 km line at any Doppler
+        // shift admitted by the solver. Interpolate the measured complex
+        // receiver response, then apply weights on the refined frequency grid.
+        let mut frequency_nodes = Vec::new();
+        for (i, pair) in frequency.windows(2).enumerate() {
+            let width = pair[1] - pair[0];
+            let splits = if center == 80 && pair[0] < 3400. && pair[1] > -3400. {
+                (width / 7.5).ceil() as usize
+            } else {
+                1
+            };
+            for j in 0..splits {
+                let fraction = j as f64 / splits as f64;
+                frequency_nodes.push((i, fraction, pair[0] + width * fraction));
+            }
+        }
+        frequency_nodes.push((nf - 2, 1., frequency[nf - 1]));
+        let fit_frequency: Vec<_> = frequency_nodes.iter().map(|node| node.2).collect();
         let mut products = Vec::new();
         let mut terms = Vec::new();
         let mut lags = Vec::new();
@@ -299,11 +317,17 @@ pub fn run(args: &[String]) -> Result<()> {
             if !sigma.iter().all(|v| v.is_finite() && *v > 0.) {
                 continue;
             }
-            let kernel: Vec<_> = (0..nf)
-                .map(|j| {
-                    let k = g * nf + j;
-                    let df = (frequency[(j + 1).min(nf - 1)] - frequency[j.saturating_sub(1)]) / 2.;
-                    C::new(response_r[k], response_i[k]) * (df / accum[g])
+            let kernel: Vec<_> = frequency_nodes
+                .iter()
+                .enumerate()
+                .map(|(j, &(i, fraction, _))| {
+                    let k = g * nf + i;
+                    let df = (fit_frequency[(j + 1).min(fit_frequency.len() - 1)]
+                        - fit_frequency[j.saturating_sub(1)])
+                        / 2.;
+                    let a = C::new(response_r[k], response_i[k]);
+                    let b = C::new(response_r[k + 1], response_i[k + 1]);
+                    (a + fraction * (b - a)) * (df / accum[g])
                 })
                 .collect();
             terms.push(Term {
@@ -345,7 +369,7 @@ pub fn run(args: &[String]) -> Result<()> {
             500.,
             None,
         )?;
-        theory.f = frequency.clone();
+        theory.f = fit_frequency.clone();
         let mut neutral_temperature = 1000.;
         let mut collision_rate = 0.;
         if let (Some(a), Some(model)) = (&drivers, &msis) {
@@ -378,7 +402,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         let problem = Problem {
             coordinate_priors: vec![],
-            frequency_hz: frequency.clone(),
+            frequency_hz: fit_frequency,
             radar_frequency_hz: radar,
             shape_density_m3: 1e11,
             knot_count: 1,
