@@ -2,6 +2,7 @@
 use crate::mat4;
 use anyhow::{ensure, Context, Result};
 use bzip2::read::BzDecoder;
+use chrono::Datelike;
 use hdf5::File;
 use num_complex::Complex64 as C;
 use std::{io::Read, sync::Arc};
@@ -132,6 +133,36 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     ensure!(records.len() >= 4, "Need at least four transmitted records");
     let (azimuth, elevation) = geometry.unwrap();
+    let equal_below = std::env::var("EISCAT_EQUAL_TEMPERATURE_BELOW_KM")
+        .unwrap_or_else(|_| "0".into())
+        .parse::<f64>()?;
+    ensure!(
+        equal_below.is_finite() && equal_below >= 0.,
+        "Invalid common-temperature cutoff"
+    );
+    let drivers = std::env::var("EISCAT_MSIS_DRIVERS")
+        .ok()
+        .map(|s| {
+            s.split_whitespace()
+                .map(str::parse::<f64>)
+                .collect::<std::result::Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    if let Some(a) = &drivers {
+        ensure!(
+            a.len() == 3 && a.iter().all(|v| v.is_finite()) && a[0] > 0. && a[1] > 0. && a[2] >= 0.,
+            "MSIS drivers must be observed F10.7 81-day mean, previous-day F10.7 and daily Ap"
+        );
+    }
+    let low_vhf = expected == 28946 && drivers.is_some();
+    let day = date.as_ref().unwrap();
+    let doy = chrono::NaiveDate::from_ymd_opt(day[0] as i32, day[1] as u32, day[2] as u32)
+        .context("Invalid radar UTC date")?
+        .ordinal();
+    let mid_utc = (timestamps.iter().copied().reduce(f64::min).unwrap()
+        + timestamps.iter().copied().reduce(f64::max).unwrap())
+        * 0.5;
+    let msis = drivers.as_ref().map(|_| rmsis::Model::new());
     let block_groups: Vec<_> = (0..address.len())
         .filter(|&i| blocks[i] == block as f64 && kind[i] == 115. && code[i] == 1. && lag[i] > 0.)
         .collect();
@@ -143,13 +174,45 @@ pub fn run(args: &[String]) -> Result<()> {
         (6371_f64.powi(2) + r * r + 2. * 6371. * r * elevation.to_radians().sin()).sqrt() - 6371.
     };
     let iri = match std::env::var_os("EISCAT_IRI_DRIVER") {
-        Some(driver) => Some(iri_profile(driver, date.as_ref().unwrap(), &timestamps)?),
+        Some(driver) => Some(iri_profile(driver, day, &timestamps, low_vhf)?),
         None => None,
     };
+    ensure!(
+        !low_vhf || iri.is_some(),
+        "Low-altitude BELLA fits require IRI ion composition"
+    );
+    let mut initial = std::collections::BTreeMap::new();
+    if let Some(path) = std::env::var_os("EISCAT_INITIAL_PROFILE") {
+        let profile = File::open(path)?;
+        ensure!(
+            profile.dataset("utc_ymd")?.read_raw::<f64>()? == *date.as_ref().unwrap()
+                && profile
+                    .dataset("azimuth_elevation_deg")?
+                    .read_raw::<f64>()?
+                    == [azimuth, elevation],
+            "Initial profile date or beam differs from the fit"
+        );
+        let read = |name| profile.dataset(name)?.read_raw::<f64>();
+        let heights = read("altitude_km")?;
+        let ti = read("ion_temperature_k")?;
+        let te = read("electron_temperature_k")?;
+        let velocity = read("spectral_velocity_m_s")?;
+        for (i, height) in heights.into_iter().enumerate() {
+            let values = [ti[i], te[i], velocity[i]];
+            if values.iter().all(|x| x.is_finite()) && ti[i] > 0. && te[i] > 0. {
+                initial.insert(height as i32, values);
+            }
+        }
+    }
     // Keep native range geometry separate from altitude.
     let mut rows = Vec::new();
     let mut diagnostics = Vec::new();
-    for center in (150..=if expected == 28946 { 750 } else { 500 }).step_by(25) {
+    let bottom: &[i32] = if low_vhf { &[80, 100, 125] } else { &[] };
+    for center in bottom
+        .iter()
+        .copied()
+        .chain((150..=if expected == 28946 { 750 } else { 500 }).step_by(25))
+    {
         let mut products = Vec::new();
         let mut terms = Vec::new();
         let mut lags = Vec::new();
@@ -161,10 +224,11 @@ pub fn run(args: &[String]) -> Result<()> {
                 .filter_map(|j| {
                     let r = (range[g] + j as f64 * step[g]) * unit_km;
                     (r > 0.
-                        && if expected == 28946 && center == 750 {
-                            r <= 1338. && altitude(r) >= 737.5
-                        } else {
-                            (altitude(r) - center as f64).abs() < 12.5
+                        && match center {
+                            80 => (80. ..90.).contains(&altitude(r)),
+                            100 => (90. ..112.5).contains(&altitude(r)),
+                            750 if expected == 28946 => r <= 1338. && altitude(r) >= 737.5,
+                            _ => (altitude(r) - center as f64).abs() < 12.5,
                         })
                     .then_some((address[g] as usize + j * stride[g] as usize, r))
                 })
@@ -282,6 +346,26 @@ pub fn run(args: &[String]) -> Result<()> {
             None,
         )?;
         theory.f = frequency.clone();
+        let mut neutral_temperature = 1000.;
+        let mut collision_rate = 0.;
+        if let (Some(a), Some(model)) = (&drivers, &msis) {
+            let input = rmsis::Input::consistent(
+                doy as i32,
+                mid_utc,
+                center as f64,
+                69.586,
+                19.227,
+                a[0],
+                a[1],
+                rmsis::MagneticActivity::Daily { ap: a[2] },
+            );
+            let neutral = model.gtd7::<f64>(&input);
+            neutral_temperature = neutral.temperature;
+            collision_rate = 1.63e-16 * neutral.atomic_oxygen
+                + 2.99e-16 * neutral.molecular_nitrogen
+                + 4.28e-16 * neutral.molecular_oxygen;
+            theory.set_ion_neutral_collision_rate(collision_rate)?;
+        }
         let fractions = match &iri {
             Some(profile) => *profile
                 .get(&center)
@@ -311,16 +395,22 @@ pub fn run(args: &[String]) -> Result<()> {
                 terms,
             }],
         };
+        let [ti_k, te_k, velocity_m_s] = initial.get(&center).copied().unwrap_or(if center < 150 {
+            [neutral_temperature, neutral_temperature, 0.]
+        } else {
+            [1000., 1500., 0.]
+        });
+        let equal_temperatures = (center as f64) < equal_below;
         let seed = Node {
             power_adu2: 1.,
-            ti_k: 1000.,
-            te_k: 1500.,
-            velocity_m_s: 0.,
+            ti_k,
+            te_k,
+            velocity_m_s,
             h_fraction: fractions[4],
             he_fraction: fractions[5],
             o_fraction: heavy,
         };
-        let fit = problem.solve_with_tolerance(
+        let fit = problem.solve_with_temperature_constraint(
             &[seed],
             100,
             &[
@@ -328,6 +418,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 (5, fractions[5] / (1. - fractions[4]).max(1e-12)),
             ],
             0.005,
+            equal_temperatures,
         )?;
         let p = &fit.nodes[0];
         println!(
@@ -356,10 +447,17 @@ pub fn run(args: &[String]) -> Result<()> {
             lags,
             inlier_counts,
             fractions,
+            collision_rate,
+            equal_temperatures,
         ));
     }
     ensure!(!diagnostics.is_empty(), "No fit gates");
     let out = File::create_excl(&args[1])?;
+    if let Some(a) = &drivers {
+        out.new_dataset_builder()
+            .with_data(a)
+            .create("msis_observed_f107_81day_previous_day_and_daily_ap")?;
+    }
     if calibrated {
         out.new_attr::<f64>()
             .create("magic_constant")?
@@ -405,8 +503,16 @@ pub fn run(args: &[String]) -> Result<()> {
         .with_data(&[azimuth, elevation])
         .create("azimuth_elevation_deg")?;
     let gates = out.create_group("gates")?;
-    for (center, fit, observed, lags, count, fractions) in diagnostics {
+    for (center, fit, observed, lags, count, fractions, collision_rate, equal_temperatures) in
+        diagnostics
+    {
         let g = gates.create_group(&center.to_string())?;
+        g.new_attr::<f64>()
+            .create("ion_neutral_bgk_rate_s")?
+            .write_scalar(&collision_rate)?;
+        g.new_attr::<u8>()
+            .create("shared_electron_ion_temperature")?
+            .write_scalar(&u8::from(equal_temperatures))?;
         g.new_dataset_builder()
             .with_data(&fractions)
             .create("prescribed_O_NO_O2_N_H_He_fractions")?;
@@ -495,6 +601,7 @@ fn iri_profile(
     driver: std::ffi::OsString,
     day: &[f64],
     times: &[f64],
+    low_vhf: bool,
 ) -> Result<std::collections::BTreeMap<i32, [f64; 6]>> {
     let directory = std::env::var("EISCAT_IRI_DATA").context("Set EISCAT_IRI_DATA")?;
     let middle = ((times.iter().copied().fold(f64::INFINITY, f64::min)
@@ -502,7 +609,14 @@ fn iri_profile(
         / 2.) as u32;
     let mut args: Vec<_> = day.iter().map(|x| format!("{x:.0}")).collect();
     args.extend([middle / 3600, middle / 60 % 60, middle % 60].map(|v| v.to_string()));
-    args.extend(["69.583", "19.21", "150", "750", "25"].map(str::to_owned));
+    let (lower, step, expected_rows) = if low_vhf { (80, 5, 135) } else { (150, 25, 25) };
+    args.extend([
+        "69.583".to_owned(),
+        "19.21".to_owned(),
+        lower.to_string(),
+        "750".to_owned(),
+        step.to_string(),
+    ]);
     args.push(directory);
     let output = std::process::Command::new(driver).args(args).output()?;
     ensure!(
@@ -519,7 +633,7 @@ fn iri_profile(
         else {
             continue;
         };
-        if row.len() != 12 || !(150. ..=750.).contains(&row[0]) {
+        if row.len() != 12 || !(lower as f64..=750.).contains(&row[0]) {
             continue;
         }
         let mut fractions = [5, 9, 8, 11, 6, 7].map(|i| row[i].max(0.));
@@ -532,8 +646,8 @@ fn iri_profile(
         profile.insert(row[0] as i32, fractions);
     }
     ensure!(
-        profile.len() == 25,
-        "Expected 25 IRI altitude rows, got {}",
+        profile.len() == expected_rows,
+        "Expected {expected_rows} IRI altitude rows, got {}",
         profile.len()
     );
     Ok(profile)

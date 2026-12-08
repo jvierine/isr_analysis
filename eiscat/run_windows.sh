@@ -10,15 +10,28 @@ root=$2
 out=$3
 block=$4
 cadence=${EISCAT_WINDOW_SECONDS:-180}
+seed_cadence=${EISCAT_INITIAL_WINDOW_SECONDS:-540}
+jobs=${EISCAT_JOBS:-1}
+if [[ ! $jobs =~ ^[1-9][0-9]*$ ]]; then
+    echo "EISCAT_JOBS must be a positive integer" >&2
+    exit 2
+fi
 if [[ ! $cadence =~ ^[1-9][0-9]*$ ]] || ((86400 % cadence)); then
     echo "Window duration must divide a UTC day" >&2
+    exit 2
+fi
+if [[ -n ${EISCAT_INITIAL_PROFILE_DIR:-} ]] &&
+    { [[ ! $seed_cadence =~ ^[1-9][0-9]*$ ]] ||
+      ((86400 % seed_cadence || seed_cadence % cadence)); }; then
+    echo "Initial profile window must divide a UTC day and be a multiple of the fit window" >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 cargo build --release --manifest-path "$here/Cargo.toml"
 mkdir -p "$out"
 windows=$(mktemp -d)
-trap 'rm -rf "$windows"' EXIT
+scratch=$(mktemp -d "$out/.fit.XXXXXX")
+trap 'rm -rf "$windows" "$scratch"' EXIT
 # EISCAT MAT basenames encode seconds since January 1. Use them only
 # to route files to candidate jobs. The Rust fitter checks record UTC.
 while IFS= read -r -d '' file; do
@@ -34,20 +47,44 @@ hhmmss() {
     printf '%d' "$((s/3600*10000 + s/60%60*100 + s%60))"
 }
 
-for list in "$windows"/*; do
-    [[ -f $list ]] || continue
+fit_window() (
+    list=$1
     slot=${list##*/}
     s=$((slot*cadence%86400))
     tag=$(printf '%06d' "$(hhmmss "$s")")
     target="$out/$tag.h5"
-    [[ ! -e $target ]] || continue
+    [[ ! -e $target ]] || exit 0
     records=()
     while IFS= read -r -d '' file; do records+=("$file"); done <"$list"
+    unset EISCAT_INITIAL_PROFILE
+    if [[ -n ${EISCAT_INITIAL_PROFILE_DIR:-} ]]; then
+        seed_tag=$(printf '%06d' "$(hhmmss "$((s / seed_cadence * seed_cadence))")")
+        seed_path="$EISCAT_INITIAL_PROFILE_DIR/$seed_tag.h5"
+        if [[ -f $seed_path ]]; then
+            export EISCAT_INITIAL_PROFILE="$seed_path"
+        fi
+    fi
     if RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-2} "$here/target/release/eiscat-analysis" \
-        fit-gates "$layout" "$target.partial" "$block" "$(hhmmss "$s")" \
+        fit-gates "$layout" "$scratch/$tag.h5" "$block" "$(hhmmss "$s")" \
         "$(hhmmss "$((s+cadence))")" "${records[@]}" >"$out/$tag.log" 2>&1; then
-        mv "$target.partial" "$target"
+        mv "$scratch/$tag.h5" "$target"
     else
         echo "Window $tag failed; see $out/$tag.log" >&2
     fi
+)
+
+lists=("$windows"/*)
+worker() {
+    for ((i=$1; i<${#lists[@]}; i+=jobs)); do
+        [[ -f ${lists[i]} ]] || continue
+        fit_window "${lists[i]}"
+    done
+}
+workers=()
+for ((j=0; j<jobs; j++)); do
+    worker "$j" &
+    workers+=("$!")
+done
+for pid in "${workers[@]}"; do
+    wait "$pid"
 done

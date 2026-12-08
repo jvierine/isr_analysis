@@ -10,3 +10,5 @@ bzip2 = "0.5"
 num-complex = "0.4"
 hdf5 = { package = "hdf5-metno", version = "0.12" }
 syisr-ac = { path = "../syisr" }
+rmsis = { git = "https://github.com/jvierine/rmsis", rev = "fc707387617885de749dcc516c306a74227cf1b5" }
+chrono = { version = "0.4", default-features = false }

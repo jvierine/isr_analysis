@@ -42,3 +42,19 @@ of each window and fixes the six ion fractions. HDF5 records the fractions
 per gate. This first implementation uses the Tromsø vertical IRI profile,
 so it does not capture composition changes along the oblique beam. Ne is
 fitted to the radar observations with the analytic radar equation.
+
+For a shorter integration, set `EISCAT_WINDOW_SECONDS` and run
+`eiscat/run_windows.sh`. Set `EISCAT_INITIAL_PROFILE_DIR` and
+`EISCAT_INITIAL_WINDOW_SECONDS` to seed temperatures and line-of-sight
+velocity from the enclosing longer window. Each fit uses only the new
+window's observations. `EISCAT_JOBS` controls concurrent fit windows.
+
+To include the 80–90 km BELLA bin, provide IRI composition and set
+`EISCAT_MSIS_DRIVERS` to three space-delimited values: observed 81-day
+mean F10.7, observed previous-day F10.7, and daily Ap. The NRLMSISE-00
+neutral densities over Tromsø give an effective molecular-ion
+momentum-transfer rate, applied to the ion spectrum with a
+number-conserving BGK response. This uses a single effective rate across
+the ion mixture. Set `EISCAT_EQUAL_TEMPERATURE_BELOW_KM` to fit one shared
+temperature below the selected gate-center altitude. The HDF5 gate
+metadata records the rate and whether the temperatures were tied.

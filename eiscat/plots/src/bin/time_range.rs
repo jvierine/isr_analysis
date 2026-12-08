@@ -65,6 +65,12 @@ fn main() -> Result<()> {
     if vhf {
         *range_edges.last_mut().unwrap() = hi;
     }
+    let low_gates =
+        vhf && first_profile.link_exists("msis_observed_f107_81day_previous_day_and_daily_ap");
+    if low_gates {
+        range_edges.splice(..0, [80., 90., 112.5]);
+    }
+    let lo = range_edges[0];
     let nr = range_edges.len() - 1;
     let nt = last - first + 1;
     let mut figure = Figure::new(IntendedUse::Custom {
@@ -163,7 +169,9 @@ fn main() -> Result<()> {
         } else if full_day {
             axes.xticks = (0..=8).map(|i| (3 * i) as f64).collect();
         }
-        if vhf && panel_count == 2 {
+        if low_gates {
+            axes.yticks = vec![80., 150., 250., 350., 450., 550., 650., 750.];
+        } else if vhf && panel_count == 2 {
             axes.yticks = vec![150., 250., 350., 450., 550., 650., 750.];
         }
         let mut p = Panel::new(Rect::new(23., y, 155., 46.), axes);
@@ -183,7 +191,7 @@ fn main() -> Result<()> {
         if vhf {
             let x = time_edges[nt];
             let dx = (x - time_edges[0]) * 0.014;
-            for range in [300., 450., 600., 750., 900., 1050., 1200., 1338.] {
+            for range in [160., 300., 450., 600., 750., 900., 1050., 1200., 1338.] {
                 let altitude = ray_height(range, 30_f64.to_radians());
                 if altitude < lo || altitude > hi + 1e-8 {
                     continue;
@@ -260,6 +268,7 @@ fn fill(
         good.push(
             status == b"converged"
                 && se.is_finite()
+                && (!(field == 1 || field == 2) || *z >= 150. || se <= 0.5 * values[i])
                 && (field != 0 || se * 1e11 <= 0.5 * values[i]),
         );
     }
@@ -270,24 +279,15 @@ fn fill(
         } else {
             ray_height(center, elevation.to_radians())
         };
-        if !(137.5..if altitude_axis {
-            *edges.last().unwrap()
-        } else {
-            512.5
-        })
-            .contains(&height)
-        {
+        if !altitude_axis && !(137.5..512.5).contains(&height) {
             continue;
         }
         let index = r * nt + slot;
-        let Some(i) = altitude.iter().position(|z| {
-            height >= z - 12.5
-                && height
-                    < if altitude_axis && *z == 750. {
-                        *edges.last().unwrap()
-                    } else {
-                        z + 12.5
-                    }
+        let Some(i) = altitude.iter().position(|z| match *z {
+            80. => (80. ..90.).contains(&height),
+            100. => (90. ..112.5).contains(&height),
+            750. if altitude_axis => (737.5..*edges.last().unwrap()).contains(&height),
+            _ => (z - 12.5..z + 12.5).contains(&height),
         }) else {
             unavailable[index] = 0.;
             continue;

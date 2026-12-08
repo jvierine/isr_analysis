@@ -555,6 +555,34 @@ impl Problem {
         fixed: &[(usize, f64)],
         score_tolerance: f64,
     ) -> Result<Fit> {
+        self.solve_with_temperature_constraint(initial, max_iterations, fixed, score_tolerance, false)
+    }
+
+    /// For a single gate, estimate a shared temperature when the data cannot
+    /// resolve the electron and ion temperatures independently.
+    pub fn solve_with_temperature_constraint(
+        &self,
+        initial: &[Node],
+        max_iterations: usize,
+        fixed: &[(usize, f64)],
+        score_tolerance: f64,
+        equal_temperatures: bool,
+    ) -> Result<Fit> {
+        ensure!(
+            !equal_temperatures
+                || (self.knot_count == 1 && fixed.iter().all(|&(i, _)| i != 1 && i != 2)),
+            "Shared temperature requires a single gate without fixed temperature coordinates"
+        );
+        let evaluate = |x: &V<f64>, derivatives| -> Result<_> {
+            let (r, mut j) = self.evaluate(x, derivatives)?;
+            if derivatives && equal_temperatures {
+                for row in 0..j.nrows() {
+                    j[(row, 1)] += j[(row, 2)];
+                    j[(row, 2)] = 0.;
+                }
+            }
+            Ok((r, j))
+        };
         ensure!(
             score_tolerance.is_finite() && score_tolerance > 0. && score_tolerance <= 0.1,
             "invalid optimizer tolerance"
@@ -603,7 +631,10 @@ impl Problem {
         for &(i, v) in fixed {
             x[i] = v;
         }
-        let (mut r, mut j) = self.evaluate(&x, true)?;
+        if equal_temperatures {
+            x[2] = x[1];
+        }
+        let (mut r, mut j) = evaluate(&x, true)?;
         let mut cost = r.norm_squared();
         let mut hist = vec![cost];
         let mut lambda = 1e-3;
@@ -673,7 +704,10 @@ impl Problem {
             for &(i, v) in fixed {
                 candidate[i] = v;
             }
-            let (nr, _) = self.evaluate(&candidate, false)?;
+            if equal_temperatures {
+                candidate[2] = candidate[1];
+            }
+            let (nr, _) = evaluate(&candidate, false)?;
             let nc = nr.norm_squared();
             if nc < cost {
                 let change = (&candidate - &x).amax();
@@ -681,7 +715,7 @@ impl Problem {
                 x = candidate;
                 cost = nc;
                 hist.push(cost);
-                (r, j) = self.evaluate(&x, true)?;
+                (r, j) = evaluate(&x, true)?;
                 lambda = (lambda / 3.).max(1e-10);
                 if change < 1e-6 && improvement < 1e-10 * cost.max(1.) {
                     status = "converged_small_step";
@@ -709,7 +743,7 @@ impl Problem {
             })
             .collect();
         let sub = M::from_fn(free.len(), free.len(), |i, j| h[(free[i], free[j])]);
-        let cov = sub
+        let mut cov = sub
             .cholesky()
             .map(|c| c.inverse())
             .filter(|c| c.iter().all(|v| v.is_finite()))
@@ -722,7 +756,7 @@ impl Problem {
                 }
                 full
             });
-        let se = (0..x.len())
+        let mut se: Vec<_> = (0..x.len())
             .map(|i| {
                 if !free.contains(&i) {
                     None
@@ -739,13 +773,23 @@ impl Problem {
                 }
             })
             .collect();
+        if equal_temperatures {
+            se[2] = se[1];
+            if let Some(c) = &mut cov {
+                for i in 0..x.len() {
+                    c[(2, i)] = c[(1, i)];
+                    c[(i, 2)] = c[(i, 1)];
+                }
+                c[(2, 2)] = c[(1, 1)];
+            }
+        }
         let dof = (self
             .products
             .iter()
             .map(|p| p.sigma.iter().filter(|&&s| s < 1e20).count())
             .sum::<usize>()
             + 1)
-        .saturating_sub(x.len() - fixed.len());
+        .saturating_sub(x.len() - fixed.len() - usize::from(equal_temperatures));
         Ok(Fit{status:status.into(),iterations,chi_square:cost,degrees_of_freedom:dof,reduced_chi_square:cost/dof.max(1)as f64,nodes:x.as_slice().chunks(6).map(node).collect(),conditional_standard_error:se,transformed_covariance:cov.map(|c|c.as_slice().to_vec()),predicted:self.products.iter().enumerate().map(|(i,p)|[r[2*i]*p.sigma[0]+p.value[0],r[2*i+1]*p.sigma[1]+p.value[1]]).collect(),standardized_residual:r.as_slice()[..2*self.products.len()].chunks(2).map(|a|[a[0],a[1]]).collect(),objective_history:hist,active_bounds:active,normalized_gradient:ng,uncertainty:"Conditional diagonal-weight curvature; range/lag correlations and response uncertainty are not marginalized. Fraction errors at bounds are withheld.".into()})
     }
 }
@@ -818,6 +862,34 @@ mod tests {
         }
         (p, n)
     }
+    #[test]
+    fn collisional_single_gate_recovers_one_shared_temperature() {
+        let (mut problem, mut truth) = fixture();
+        Arc::make_mut(&mut problem.cells[0].theory)
+            .set_ion_neutral_collision_rate(2500.)
+            .unwrap();
+        truth.te_k = truth.ti_k;
+        let x = encode(&[truth.clone()]);
+        let cell = &problem.cells[0];
+        let local = problem.local(&x, cell);
+        let s = problem.spectrum(&cell.theory, &local, 1e11, None).unwrap();
+        for term in &cell.terms {
+            let value: C = term.kernel.iter().zip(&s).map(|(k, s)| *k * *s).sum();
+            problem.products[term.measurement].value = [value.re, value.im];
+        }
+        let mut seed = truth.clone();
+        seed.ti_k = 700.;
+        seed.te_k = 1400.;
+        let fixed = [0, 3, 4, 5].map(|i| (i, x[i]));
+        let fit = problem
+            .solve_with_temperature_constraint(&[seed], 80, &fixed, 1e-5, true)
+            .unwrap();
+        assert_eq!(fit.nodes[0].ti_k, fit.nodes[0].te_k);
+        assert!((fit.nodes[0].ti_k - truth.ti_k).abs() < 0.1);
+        assert!(fit.conditional_standard_error[1].unwrap() > 0.);
+        assert_eq!(fit.conditional_standard_error[1], fit.conditional_standard_error[2]);
+    }
+
     #[test]
     fn near_perpendicular_range_mixed_lags_recover_drift_and_density() {
         // Two overlapping source cells illuminate the same gate. Fit absolute

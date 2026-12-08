@@ -34,6 +34,7 @@ pub struct Theory {
     pub include_electron_fluctuations: bool,
     kinetic: Option<std::sync::Arc<crate::sanya::kinetic::Beam>>,
     near_perpendicular: Option<(f64, f64)>,
+    ion_neutral_collision_s: f64,
     /// Magnetized electron response table; shared between Theory copies.
     eg: std::sync::Arc<Vec<Vec<C>>>,
     temps: Vec<f64>,
@@ -161,6 +162,7 @@ impl Theory {
             include_electron_fluctuations: true,
             kinetic: None,
             near_perpendicular: Some((nu, width)),
+            ion_neutral_collision_s: 0.,
             eg: std::sync::Arc::new(vec![]),
             temps: vec![],
             cache_step_hz: 1.,
@@ -244,6 +246,7 @@ impl Theory {
                     electron_magnetized: true,
                     include_electron_fluctuations: true,
                     near_perpendicular: None,
+                    ion_neutral_collision_s: 0.,
                     kinetic: None,
                     eg: Default::default(),
                     temps: vec![],
@@ -306,12 +309,25 @@ impl Theory {
             include_electron_fluctuations: true,
             kinetic: None,
             near_perpendicular: None,
+            ion_neutral_collision_s: 0.,
             eg: std::sync::Arc::new(eg),
             temps,
             cache_step_hz,
             cache_half,
         })
     }
+    /// Apply a number-conserving BGK ion response on the Maxwellian branch.
+    pub fn set_ion_neutral_collision_rate(&mut self, rate_s: f64) -> Result<()> {
+        ensure!(
+            rate_s.is_finite() && rate_s >= 0.
+                && self.kinetic.is_none() && self.near_perpendicular.is_none()
+                && std::env::var_os("SYISR_EXACT_MAGNETIZED_RESPONSE").is_none(),
+            "Ion-neutral BGK response requires the ordinary Maxwellian branch"
+        );
+        self.ion_neutral_collision_s = rate_s;
+        Ok(())
+    }
+
     fn g(&self, t: f64, f: f64) -> C {
         let qt = ((t / 150.).ln() / (20000_f64 / 150.).ln() * 200.).clamp(0., 199.999999);
         let j = qt.floor() as usize;
@@ -427,7 +443,9 @@ impl Theory {
                         ti
                     };
                     let a = self.k * (2. * KB * temperature / (mass * AMU)).sqrt();
-                    let gi = PI.sqrt() / a * C::new(omega / a, 0.).w();
+                    let nu = self.ion_neutral_collision_s;
+                    let g0 = PI.sqrt() / a * C::new(omega / a, nu / a).w();
+                    let gi = g0 / (C::new(1., 0.) - nu * g0);
                     ci += (C::new(1., 0.) + C::new(0., omega) * gi)
                         * (alpha * fraction / temperature);
                     fi += fraction * 2. * gi.re;

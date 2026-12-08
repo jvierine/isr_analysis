@@ -157,8 +157,10 @@ dependencies = [
  "anyhow",
  "byteorder",
  "bzip2",
+ "chrono",
  "hdf5-metno",
  "num-complex",
+ "rmsis",
  "syisr-ac",
 ]
 
@@ -490,6 +492,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-dual"
+version = "0.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f34ea78002ef6a6369e7d9deee0fd51c2ea398de7c3a4e5da78f954e2f41e1c"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "num-integer"
 version = "0.1.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -714,6 +725,15 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "rmsis"
+version = "0.1.0"
+source = "git+https://github.com/jvierine/rmsis?rev=fc707387617885de749dcc516c306a74227cf1b5#fc707387617885de749dcc516c306a74227cf1b5"
+dependencies = [
+ "num-dual",
+ "num-traits",
+]
 
 [[package]]
 name = "rustfft"
