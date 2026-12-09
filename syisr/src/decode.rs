@@ -1,5 +1,5 @@
 use crate::{
-    campaign::{save, Dwell},
+    campaign::{save_with, Dwell},
     reader::read_frame,
     screen::{screen_with, Summary},
 };
@@ -273,6 +273,12 @@ fn native_lags(
     }
 }
 pub fn decode(d: &Dwell, codes: &[Vec<f64>], out: &Path, keepmask: bool) -> Result<ProductDwell> {
+    let (product, mask) = decode_recording(d, codes)?;
+    save_dwell(out, &product, keepmask.then_some(mask.as_slice()))?;
+    Ok(product)
+}
+/// Decode one recording dwell so its L2 density can be attached before writing.
+pub fn decode_recording(d: &Dwell, codes: &[Vec<f64>]) -> Result<(ProductDwell, Vec<u8>)> {
     let mut frames = vec![];
     for s in &d.spans {
         let mut f = BufReader::new(fs::File::open(&s.file)?);
@@ -281,7 +287,7 @@ pub fn decode(d: &Dwell, codes: &[Vec<f64>], out: &Path, keepmask: bool) -> Resu
             frames.push(read_frame(&mut f)?.ok_or_else(|| anyhow::anyhow!("EOF"))?);
         }
     }
-    decode_frames(d, frames, &Layout::ac_100khz(), codes, out, keepmask)
+    decode_samples(d, frames, &Layout::ac_100khz(), codes)
 }
 /// Decode already assembled receive windows (raw SYISR frames or Digital RF).
 pub fn decode_frames(
@@ -292,6 +298,17 @@ pub fn decode_frames(
     out: &Path,
     keepmask: bool,
 ) -> Result<ProductDwell> {
+    let (product, mask) = decode_samples(d, frames, layout, codes)?;
+    save_dwell(out, &product, keepmask.then_some(mask.as_slice()))?;
+    Ok(product)
+}
+
+fn decode_samples(
+    d: &Dwell,
+    frames: Vec<crate::reader::Frame>,
+    layout: &Layout,
+    codes: &[Vec<f64>],
+) -> Result<(ProductDwell, Vec<u8>)> {
     let n = layout.samples;
     ensure!(
         frames.iter().all(|f| f.iq.len() == n),
@@ -506,16 +523,21 @@ pub fn decode_frames(
         reference_ne_error: vec![None; ng],
         layout: Some(layout.clone()),
     };
-    save(out, &product)?;
-    if keepmask {
-        let f = hdf5::File::open_rw(out)?;
-        f.new_dataset::<u8>()
-            .shape((np, n))
-            .deflate(4)
-            .create("voltage_mask")?
-            .write_raw(&mask)?;
-    }
-    Ok(product)
+    Ok((product, mask))
+}
+
+pub fn save_dwell(out: &Path, product: &ProductDwell, mask: Option<&[u8]>) -> Result<()> {
+    save_with(out, product, |f| {
+        if let Some(mask) = mask {
+            let layout = product.layout.as_ref().ok_or_else(|| anyhow::anyhow!("missing receive layout"))?;
+            f.new_dataset::<u8>()
+                .shape((product.pulses, layout.samples))
+                .deflate(4)
+                .create("voltage_mask")?
+                .write_raw(mask)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

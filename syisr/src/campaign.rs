@@ -56,18 +56,33 @@ pub struct Campaign {
     pub quarantined: Vec<Quarantine>,
 }
 pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    if let Some(p) = path.parent() {
-        fs::create_dir_all(p)?;
+    save_with(path, value, |_| Ok(()))
+}
+/// Publish a complete HDF5 file after all supplemental datasets are written.
+pub(crate) fn save_with<T: Serialize>(
+    path: &Path,
+    value: &T,
+    supplement: impl FnOnce(&hdf5::File) -> Result<()>,
+) -> Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut staging = tempfile::Builder::new();
+    staging.prefix(".syisr-").suffix(".partial");
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        // Keep the normal group permissions on shared campaign storage (umask applies).
+        staging.permissions(fs::Permissions::from_mode(0o666));
     }
-    let tmp = path.with_extension("h5.partial");
+    let tmp = staging.tempfile_in(parent)?.into_temp_path();
     let f = hdf5::File::create(&tmp)?;
     f.new_dataset_builder()
         .with_data(&serde_json::to_vec(value)?)
         .deflate(4)
         .create("json_utf8")?;
     crate::sanya::config::write_recipe(&f)?;
-    drop(f);
-    fs::rename(tmp, path)?;
+    supplement(&f)?;
+    f.close()?;
+    tmp.persist(path)?;
     Ok(())
 }
 pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
@@ -334,6 +349,24 @@ pub fn width(z: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incomplete_supplement_never_replaces_the_previous_dwell() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("dwell.h5");
+        save(&path, &17_u32)?;
+        let result = save_with(&path, &42_u32, |_| anyhow::bail!("interrupted mask write"));
+        assert!(result.is_err());
+        assert_eq!(load::<u32>(&path)?, 17);
+        save_with(&path, &42_u32, |f| {
+            f.new_dataset_builder().with_data(&[0_u8, 1]).create("voltage_mask")?;
+            Ok(())
+        })?;
+        assert_eq!(load::<u32>(&path)?, 42);
+        let f = hdf5::File::open(&path)?;
+        assert_eq!(f.dataset("voltage_mask")?.read_raw::<u8>()?, [0, 1]);
+        Ok(())
+    }
+
     #[test]
     fn geometry_roundtrip() {
         for e in [30., 45., 60., 75., 90.] {

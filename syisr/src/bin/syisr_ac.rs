@@ -39,7 +39,7 @@ fn reference(
     ensure!(shape.len() == 4 && shape[3] == 4, "unsupported L2 layout");
     let (nb, nt, nr) = (shape[0], shape[1], shape[2]);
     let dirs = f.dataset("Beamdir")?.read_raw::<f64>()?;
-    let times = f.dataset("Time")?.read_raw::<FixedAscii<20>>()?;
+    ensure!(nb > 0 && dirs.len() == nb * 2, "invalid L2 beam directions");
     let beam = (0..nb)
         .min_by(|a, b| {
             ((dirs[*a * 2] - d.az).abs() + (dirs[*a * 2 + 1] - d.el).abs())
@@ -50,37 +50,31 @@ fn reference(
         (dirs[beam * 2] - d.az).abs() < 0.2 && (dirs[beam * 2 + 1] - d.el).abs() < 0.2,
         "no matching L2 beam"
     );
+    let times = f.dataset("Time")?.read_slice_1d::<FixedAscii<20>, _>((beam, ..))?;
+    ensure!(times.len() == nt, "invalid L2 time axis");
     let time = (0..nt)
         .filter_map(|j| {
-            NaiveDateTime::parse_from_str(times[beam * nt + j].as_str().trim(), "%d-%b-%Y %H:%M:%S")
+            NaiveDateTime::parse_from_str(times[j].as_str().trim(), "%d-%b-%Y %H:%M:%S")
                 .ok()
                 .map(|t| (j, (t.and_utc().timestamp() as f64 - d.start).abs()))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .ok_or_else(|| anyhow::anyhow!("L2 clock"))?;
     ensure!(time.1 < 90., "L2 timestamp not matched");
-    let p = ds.read_raw::<f32>()?;
-    let error = f.dataset("Error")?.read_raw::<f32>()?;
-    let state = f.dataset("Fitstate")?.read_raw::<f32>()?;
-    let geo = f.dataset("GEO")?.read_raw::<f64>()?;
-    let base = (beam * nt + time.0) * nr;
+    // Only one beam, one integration, and the density column are used per dwell.
+    let p = ds.read_slice_1d::<f32, _>((beam, time.0, .., 0))?;
+    let error = f.dataset("Error")?.read_slice_1d::<f32, _>((beam, time.0, .., 0))?;
+    let state = f.dataset("Fitstate")?.read_slice_1d::<f32, _>((beam, time.0, ..))?;
+    let altitude = f.dataset("GEO")?.read_slice_1d::<f64, _>((beam, time.0, .., 2))?;
+    ensure!([p.len(), error.len(), state.len(), altitude.len()].iter().all(|&n| n == nr), "inconsistent L2 range axes");
     let mut ne = vec![];
     let mut se = vec![];
     for h in heights {
-        let mut values: Vec<_> = (0..nr)
-            .filter(|j| {
-                state[base + j] == 0. && p[(base + j) * 4].is_finite() && p[(base + j) * 4] > 1e7
-            })
-            .map(|j| {
-                (
-                    (geo[(base + j) * 3 + 2] - h).abs(),
-                    p[(base + j) * 4] as f64,
-                    error[(base + j) * 4] as f64,
-                )
-            })
-            .collect();
-        values.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some(v) = values.first().filter(|v| v.0 < 40.) {
+        let nearest = (0..nr)
+            .filter(|&j| state[j] == 0. && p[j].is_finite() && p[j] > 1e7)
+            .map(|j| ((altitude[j] - h).abs(), p[j] as f64, error[j] as f64))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some(v) = nearest.filter(|v| v.0 < 40.) {
             ne.push(Some(v.1));
             se.push(if v.2.is_finite() && v.2 >= 0. {
                 Some(v.2)
@@ -145,31 +139,17 @@ fn main() -> Result<()> {
                     return;
                 }
                 let result = (|| -> Result<()> {
-                    let mut p = decode::decode(d, &codes, &path, true)?;
+                    let (mut p, mask) = decode::decode_recording(d, &codes)?;
                     if let Some(l2) = &c.l2 {
                         match reference(Path::new(l2), d, &p.heights) {
                             Ok((ne, se)) => {
                                 p.reference_ne = ne;
                                 p.reference_ne_error = se;
-                                let temporary = root
-                                    .join("decoded")
-                                    .join(format!("{:06}.reference.h5", d.id));
-                                campaign::save(&temporary, &p)?;
-                                let old = hdf5::File::open(&path)?;
-                                let mask = old.dataset("voltage_mask")?.read_raw::<u8>()?;
-                                drop(old);
-                                let f = hdf5::File::open_rw(&temporary)?;
-                                f.new_dataset::<u8>()
-                                    .shape((p.pulses, 1334))
-                                    .deflate(4)
-                                    .create("voltage_mask")?
-                                    .write_raw(&mask)?;
-                                drop(f);
-                                fs::rename(temporary, &path)?;
                             }
                             Err(e) => eprintln!("dwell{} L2 unavailable:{e}", d.id),
                         }
                     }
+                    decode::save_dwell(&path, &p, Some(&mask))?;
                     println!(
                         "DECODE {} pulses{} mask{:0.6}",
                         d.id,
@@ -179,7 +159,6 @@ fn main() -> Result<()> {
                     Ok(())
                 })();
                 if let Err(e) = result {
-                    let _ = fs::remove_file(&path);
                     let _ = fs::write(
                         root.join("decode-failures")
                             .join(format!("{:06}.txt", d.id)),
