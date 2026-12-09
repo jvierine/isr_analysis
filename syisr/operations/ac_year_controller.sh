@@ -21,8 +21,10 @@
 #
 # CONFIG (shell syntax, kept beside the run rather than in the repository)
 # defines YEAR_ROOT RAW_ROOT L2_DIR DAYS_FILE BIN PYTHON SLURM_BIN WORKSPACE
-# NODE and optionally PARTITION MAX_FIT MAX_SHARED MAX_SMOOTH MAX_COV MAX_VISIT
+# NODE and optionally EXTRA_NODE EXTRA_CORES PARTITION MAX_FIT MAX_SHARED MAX_SMOOTH MAX_COV MAX_VISIT
 # LOOKAHEAD MAX_ATTEMPTS PERIOD. Requires YEAR_ROOT/references/COMPLETE.
+# With EXTRA_NODE set, a stage job goes there instead of NODE while this run's
+# jobs on EXTRA_NODE stay within EXTRA_CORES and the node has the cores idle.
 set -uo pipefail   # no -e: a pass continues past individual failures
 config=$(readlink -f "${1:?config}")
 source "$config"
@@ -61,13 +63,30 @@ gave_up() { ! done_ "$1" "$2" && ! inq "y25$1-$2" && [ "$(attempts "$1" "$2")" -
 settled() { done_ "$1" "$2" || gave_up "$1" "$2"; }
 # Nothing more will run for the day.
 finished() { gave_up fit "$1" || gave_up shared "$1" || gave_up smooth "$1" || { settled visit "$1" && settled cov "$1"; }; }
+# Cores requested by sbatch resource arguments (tasks times CPUs per task).
+cores_of() {
+  local t=1 c=1 a
+  while [ $# -gt 0 ]; do a=$1; shift
+    case $a in --ntasks=*) t=${a#*=};; -n) t=$1; shift;; --cpus-per-task=*) c=${a#*=};; -c) c=$1; shift;; -n?*) t=${a#-n};; -c?*) c=${a#-c};; esac
+  done
+  echo $((t * c))
+}
+# Node for a job of $1 cores: EXTRA_NODE within its budget and idle cores, else NODE.
+pick_node() {
+  [ -n "${EXTRA_NODE:-}" ] || { echo "$NODE"; return; }
+  local mine idle
+  mine=$("$S/squeue" -h -u "$USER" -o "%C %n %N" | awk -v n="$EXTRA_NODE" '$2==n||$3==n{s+=$1}END{print s+0}')
+  idle=$("$S/sinfo" -h -N -n "$EXTRA_NODE" -o %C | awk -F/ '{print $2+0}')
+  if [ $((mine + $1)) -le "${EXTRA_CORES:-0}" ] && [ "$1" -le "$idle" ]; then echo "$EXTRA_NODE"; else echo "$NODE"; fi
+}
 submit() { # stage key sbatch-resources...
   local stage=$1 key=$2; shift 2
   local n; n=$(attempts "$stage" "$key")
   echo $((n + 1)) >"$R/state/$key.$stage"
-  local id; id=$("$S/sbatch" --parsable --export=ALL -p "$PARTITION" -N1 -w "$NODE" -J "y25$stage-$key" \
+  local node; node=$(pick_node "$(cores_of "$@")")
+  local id; id=$("$S/sbatch" --parsable --export=ALL -p "$PARTITION" -N1 -w "$node" -J "y25$stage-$key" \
     -o "$R/logs/$stage-$key-%j.out" "$@" operations/ac_year_stage.sh "$config" "$stage" "$key")
-  echo "$(date -u +%FT%TZ) submit $stage $key job $id attempt $((n + 1))" >>"$R/logs/controller-submissions.log"
+  echo "$(date -u +%FT%TZ) submit $stage $key job $id attempt $((n + 1)) node $node" >>"$R/logs/controller-submissions.log"
   queued="$queued"$'\n'"y25$stage-$key"
 }
 eligible() { # stage day: prerequisites met, not finished, not queued, attempts left
