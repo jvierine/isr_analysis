@@ -567,7 +567,10 @@ fn profile_curvature_priors(s: &Spline, elevation_deg: f64) -> Vec<CoordinatePri
             }
         }
         let scale = length * length * (dz / length).sqrt();
-        for (field, sigma) in [0.35, 0.15, 0.20, 0.025].into_iter().enumerate() {
+        // SYISR_LP480_NO_VELOCITY_CURVATURE=1 leaves the velocity profile
+        // unregularized in altitude (waveform comparison against the AC fits).
+        let fields = if std::env::var_os("SYISR_LP480_NO_VELOCITY_CURVATURE").is_some() { 3 } else { 4 };
+        for (field, sigma) in [0.35, 0.15, 0.20, 0.025].into_iter().enumerate().take(fields) {
             priors.push(CoordinatePrior {
                 coefficients: curvature.iter().filter(|(_, w)| w.abs() > 1e-14)
                     .map(|(k, w)| (6 * k + field, w * scale)).collect(),
@@ -1376,7 +1379,7 @@ pub fn fit(
     value.metadata["h_temporal_sigma_per_30min"] = serde_json::json!(temporal.sigma_per_30min);
     value.metadata["temporal"] = serde_json::json!(format!("Adjacent 30-minute states; pseudo-Huber delta1.5; unchanged weak log-profile process scales2x[.7,.4,.5,.2]; shared H fraction sigma{}; each edge counted once in global audit",temporal.sigma_per_30min));
     value.metadata["altitude_regularization"] = if std::env::var_os("SYISR_LP480_PROFILE_CURVATURE").is_some() {
-        serde_json::json!({"version":"evaluated-curvature-v2","quadrature_km":5.,"derivative_half_step_km":2.5,"length_km":"max(45,72*sin(el))+0.06*max(z-400,0)","sigmas_logNe_logTi_logTe_vi_over1000":[0.35,0.15,0.20,0.025],"robust_delta":30.,"note":"Altitude smoothness prior, not observational resolution or uncertainty"})
+        serde_json::json!({"version":"evaluated-curvature-v2","quadrature_km":5.,"derivative_half_step_km":2.5,"length_km":"max(45,72*sin(el))+0.06*max(z-400,0)","sigmas_logNe_logTi_logTe_vi_over1000":[0.35,0.15,0.20,0.025],"velocity_curvature":if std::env::var_os("SYISR_LP480_NO_VELOCITY_CURVATURE").is_some(){"off"}else{"on"},"robust_delta":30.,"note":"Altitude smoothness prior, not observational resolution or uncertainty"})
     } else { serde_json::json!({"version":"control-differences-v1"}) };
     value.metadata["quality_flag"]=serde_json::json!("Temperature support requires >=5 assigned-sigma short-lag detection, >=8 valid lags, and no temperature bound; preliminary support, not validated parameter uncertainty.");
     value.metadata["guard_cells"]=serde_json::json!("5km source cells from50km to100km beyond each beam's fitted top; clamped profiles in guard cells. Beam-specific top limited by valid recorded lag support.");

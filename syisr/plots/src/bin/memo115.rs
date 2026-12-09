@@ -50,6 +50,7 @@ const LO: f64 = 150.;
 const HI: f64 = 700.;
 const DZ: f64 = 10.;
 
+#[derive(Clone)]
 struct Mode {
     t0: i64,
     az: Vec<f64>,
@@ -454,7 +455,29 @@ fn main() -> Result<()> {
     put("acf_night", &kn.rho, &[NL])?;
     let med_exp = |m: &Mode| median(m.exposure.iter().zip(&m.ok).filter(|(_, o)| **o == 1).map(|(e, _)| *e).collect());
     println!("median exposure per beam window: LP {:.0} s, AC {:.0} s", med_exp(&lp), med_exp(&ac));
-    println!("accepted beam windows: LP {}, AC {}", lp.ok.iter().filter(|o| **o == 1).count(), ac.ok.iter().filter(|o| **o == 1).count());
+    println!(
+        "beam windows: LP {} converged; AC {} converged, {} at the iteration limit",
+        lp.ok.iter().filter(|o| **o == 1).count(),
+        ac.ok.iter().filter(|o| **o == 1).count(),
+        ac.ok.iter().filter(|o| **o == 2).count()
+    );
+    // Check: AC statistics from converged fits only (iteration-limited windows removed).
+    {
+        let mut conv = ac.clone();
+        for o in &mut conv.ok {
+            if *o != 1 {
+                *o = 0;
+            }
+        }
+        let g = sample_matched(&conv, &levels, &kd, &kn);
+        for day in [true, false] {
+            let (sig, _) = scatter(&conv, &g, nz, day);
+            let band = |lo: f64, hi: f64| median(levels.iter().zip(&sig).filter(|(z, _)| (lo..=hi).contains(*z)).map(|(_, s)| *s).collect());
+            println!("converged-only AC matched {}: 250-400 km {:.1} 400-600 km {:.1} m/s", if day { "day" } else { "night" }, band(250., 400.), band(400., 600.));
+        }
+        let (e, u, _) = drifts(&conv, &g, &levels, 2025.07)?;
+        println!("converged-only AC matched drift: east {:.1} up {:.1} m/s", successive_sigma(&e), successive_sigma(&u));
+    }
 
     {
         let mut fig = Figure::new(IntendedUse::ArticleWide);

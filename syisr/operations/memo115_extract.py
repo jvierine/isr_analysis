@@ -8,7 +8,8 @@ beam fits named <window start>_az<raw>_el<raw>.h5. Days are YYYYMMDD (UTC).
 
 Groups lp/ and ac/ hold [window, beam, gate] arrays padded with NaN:
   range_km, altitude_km, los_velocity_m_s (positive toward the radar), ne_m3,
-plus [window, beam] exposure_s and ok (1 when the fit is accepted), and
+plus [window, beam] exposure_s and ok (1 converged; for AC 2 when the optimizer
+stopped at its iteration limit; 0 no usable fit), and
 [beam] azimuth_deg, elevation_deg. LP gates are the stored 5 km profile
 evaluation points; AC gates are the native-resolution gates with the plasma
 state evaluated at each gate (gate.node). LP also stores short-lag detection
@@ -98,7 +99,9 @@ def ac_day(root, day):
             "los_velocity_m_s": [q["node"]["velocity_m_s"] for q in g],
             "ne_m3": [q["ne_m3"] for q in g],
             "exposure_s": x["exposure_s"],
-            "ok": int(x["nominal_fit"]["status"] in ("converged", "data_stable_gradient_pending")),
+            # 1 converged; 2 stopped at the iteration limit (a fit, not yet converged).
+            "ok": 1 if x["nominal_fit"]["status"] in ("converged", "data_stable_gradient_pending")
+            else 2 if x["nominal_fit"]["status"] == "iteration_limit" else 0,
         }
     return rows
 
@@ -131,7 +134,7 @@ def main():
             g["ok"] = ok
             g.attrs["source"] = str(src)
             g.attrs["day"] = day
-            print(name, day, len(beams), "beams", len(rows), "beam windows", int(ok.sum()), "accepted")
+            print(name, day, len(beams), "beams", len(rows), "beam windows", int((ok == 1).sum()), "converged", int((ok == 2).sum()), "iteration limit")
         f["lp/los_velocity_m_s"].attrs["sign"] = "Positive toward the radar"
         f["ac/los_velocity_m_s"].attrs["sign"] = "Positive toward the radar"
         f.attrs["generator"] = "syisr/operations/memo115_extract.py"
