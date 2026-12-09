@@ -51,7 +51,8 @@ shared_run() { # OUT MAX_ITER [PREVIOUS_SWEEP]
   for f in "$o"/failures/*.txt; do
     rest=$(sed -e 's/"reason": String("insufficient code-cycle blocks for profile")//g' \
       -e 's/"reason": String("collisionless electron response is not validated[^"]*")//g' \
-      -e 's/"reason": String("baseline gated fit has no fitted gates")//g' "$f")
+      -e 's/"reason": String("baseline gated fit has no fitted gates")//g' \
+      -e 's/"reason": String("No empirical density gain for this profile or its neighbours")//g' "$f")
     case $rest in "no supported beams:"*) case $rest in *'"reason"'*) return 1 ;; esac ;; *) return 1 ;; esac
   done
   ls "$o"/failures/*.txt >"$o/logs/unfittable-windows.txt"
