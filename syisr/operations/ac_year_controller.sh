@@ -21,10 +21,12 @@
 #
 # CONFIG (shell syntax, kept beside the run rather than in the repository)
 # defines YEAR_ROOT RAW_ROOT L2_DIR DAYS_FILE BIN PYTHON SLURM_BIN WORKSPACE
-# NODE and optionally EXTRA_NODE EXTRA_CORES PARTITION MAX_FIT MAX_SHARED MAX_SMOOTH MAX_COV MAX_VISIT
-# LOOKAHEAD MAX_ATTEMPTS PERIOD. Requires YEAR_ROOT/references/COMPLETE.
-# With EXTRA_NODE set, a stage job goes there instead of NODE while this run's
-# jobs on EXTRA_NODE stay within EXTRA_CORES and the node has the cores idle.
+# NODE and optionally EXTRA_NODES (or EXTRA_NODE EXTRA_CORES) PARTITION MAX_FIT MAX_SHARED
+# MAX_SMOOTH MAX_COV MAX_VISIT LOOKAHEAD MAX_ATTEMPTS PERIOD. Requires YEAR_ROOT/references/COMPLETE.
+# EXTRA_NODES lists node:cores budgets, e.g. "node03:96 node02:96". A stage job goes to
+# the first listed node where this run's jobs stay within the budget and the cores are
+# idle, else to NODE. Each pass also moves pending stage jobs that wait for cores to
+# such a node, so a job queued behind a busy node does not stay there.
 set -uo pipefail   # no -e: a pass continues past individual failures
 config=$(readlink -f "${1:?config}")
 source "$config"
@@ -71,14 +73,35 @@ cores_of() {
   done
   echo $((t * c))
 }
-# Node for a job of $1 cores: EXTRA_NODE within its budget and idle cores, else NODE.
+extra_nodes() { echo "${EXTRA_NODES:-${EXTRA_NODE:+$EXTRA_NODE:${EXTRA_CORES:-0}}}"; }
+idle_on() { "$S/sinfo" -h -N -n "$1" -o %C | awk -F/ '{print $2+0}'; }
+# Node for a job of $1 cores: the first EXTRA_NODES entry, other than $2, within its
+# budget and with the cores idle; else NODE.
 pick_node() {
-  [ -n "${EXTRA_NODE:-}" ] || { echo "$NODE"; return; }
-  local mine idle
-  mine=$("$S/squeue" -h -u "$USER" -o "%C %n %N" | awk -v n="$EXTRA_NODE" '$2==n||$3==n{s+=$1}END{print s+0}')
-  idle=$("$S/sinfo" -h -N -n "$EXTRA_NODE" -o %C | awk -F/ '{print $2+0}')
-  if [ $((mine + $1)) -le "${EXTRA_CORES:-0}" ] && [ "$1" -le "$idle" ]; then echo "$EXTRA_NODE"; else echo "$NODE"; fi
+  local e n budget mine
+  for e in $(extra_nodes); do
+    n=${e%%:*} budget=${e#*:}
+    [ "$n" = "${2:-}" ] && continue
+    mine=$("$S/squeue" -h -u "$USER" -o "%C %n %N" | awk -v n="$n" '$2==n||$3==n{s+=$1}END{print s+0}')
+    if [ $((mine + $1)) -le "$budget" ] && [ "$1" -le "$(idle_on "$n")" ]; then echo "$n"; return; fi
+  done
+  echo "$NODE"
 }
+# Move this run's pending stage jobs that wait for cores to a node that has them idle.
+rebalance() {
+  [ -n "$(extra_nodes)" ] || return 0
+  local id name c req reason node
+  while read -r id name c req reason; do
+    [ "$name" = y25ctl ] && continue
+    case $reason in Resources|Priority|ReqNodeNotAvail*) ;; *) continue;; esac
+    node=$(pick_node "$c" "$req")
+    [ "$node" = "$req" ] && continue
+    [ "$node" = "$NODE" ] && [ "$(idle_on "$NODE")" -lt "$c" ] && continue
+    "$S/scontrol" update JobId="$id" ReqNodeList="$node" \
+      && echo "$(date -u +%FT%TZ) move $name job $id $req -> $node" >>"$R/logs/controller-submissions.log"
+  done < <("$S/squeue" -h -u "$USER" -t PD -o "%i %j %C %n %r" | grep ' y25')
+}
+rebalance
 submit() { # stage key sbatch-resources...
   local stage=$1 key=$2; shift 2
   local n; n=$(attempts "$stage" "$key")
