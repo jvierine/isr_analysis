@@ -1,4 +1,4 @@
-//! memo115 INPUT.h5 OUT_DIR
+//! memo115 INPUT.h5 OUT_DIR [NOPRIOR.h5]
 //!
 //! Figures for HPLA Memo 115: line-of-sight ion velocity of the 480 us uncoded
 //! long pulse (LP480) on 13 January 2024 against the alternating code (AC) on
@@ -36,6 +36,13 @@
 //! follow lp480_year_summary: robust regional inversion (syisr_ac::drift) per
 //! altitude with at least five beams, median over consistent altitudes, at least
 //! four required. memo115.h5 holds every plotted array.
+//!
+//! NOPRIOR.h5 (optional) is the same extraction with the LP480 day refitted
+//! without the altitude-curvature prior on velocity. Its LP velocity is shown
+//! as fitted (native) and averaged with the LP480 velocity kernel exactly as
+//! the AC matched product (kernel-averaged), against INPUT's LP480 and AC
+//! matched:
+//!  prior.{png,svg}     scatter versus altitude, day and night.
 use anyhow::{ensure, Context, Result};
 use rustplotlib::*;
 use std::path::Path;
@@ -401,7 +408,7 @@ fn beam_index(m: &Mode, az: f64, el: f64) -> Result<usize> {
 
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().collect();
-    ensure!(a.len() == 3, "memo115 INPUT.h5 OUT_DIR");
+    ensure!(a.len() == 3 || a.len() == 4, "memo115 INPUT.h5 OUT_DIR [NOPRIOR.h5]");
     let out = Path::new(&a[2]);
     std::fs::create_dir_all(out)?;
     let f = hdf5::File::open(&a[1])?;
@@ -721,6 +728,66 @@ fn main() -> Result<()> {
         }
         for ext in ["png", "svg"] {
             fig.save(out.join(format!("drifts.{ext}"))).context("drifts")?;
+        }
+    }
+
+    // ------------------------------------------- LP480 without velocity prior
+    if let Some(path) = a.get(3) {
+        let np = read(&hdf5::File::open(path)?, "lp")?;
+        ensure!(np.t0 == lp.t0 && np.nb == lp.nb && np.ng == lp.ng, "no-prior LP differs in day, beams or gates");
+        let npn = sample_native(&np, &levels);
+        let npk = sample_matched(&np, &levels, &kd, &kn);
+        put("lp480_noprior_los_velocity_m_s", &npn.v, &[48, lp.nb, nz])?;
+        put("lp480_noprior_kernel_averaged_los_velocity_m_s", &npk.v, &[48, lp.nb, nz])?;
+        let series = [
+            (&lp, &lpg, "LP480", 0usize),
+            (&np, &npn, "LP480 no prior", 3),
+            (&np, &npk, "LP480 no prior, kernel-averaged", 4),
+            (&ac, &acm, "AC matched", 2),
+        ];
+        let mut fig = Figure::new(IntendedUse::ArticleWide);
+        fig.height_mm = 86.;
+        let mut rows = vec![];
+        for (col, day) in [true, false].iter().enumerate() {
+            let mut ax = Axes::new([0., 60.], [LO, HI], r"$\sigma_v$ (m\,s$^{-1}$)", if col == 0 { r"$h$ (km)" } else { "" });
+            ax.xticks = vec![0., 20., 40., 60.];
+            ax.yticks = vec![200., 400., 600.];
+            let x0 = 30. + 70. * col as f64;
+            let mut p = Panel::new(Rect::new(x0, 24., 56., 46.), ax);
+            let mut keys = vec![];
+            for (m, g, name, color) in &series {
+                let (sig, _) = scatter(m, g, nz, *day);
+                let tag = name.replace([' ', ','], "_").replace("__", "_").to_lowercase();
+                put(&format!("prior_scatter_{}_{tag}", if *day { "day" } else { "night" }), &sig, &[nz])?;
+                let band = |lo: f64, hi: f64| median(levels.iter().zip(&sig).filter(|(z, _)| (lo..=hi).contains(*z)).map(|(_, s)| *s).collect());
+                rows.push((if *day { "day" } else { "night" }, *name, band(250., 400.), band(400., 600.)));
+                let mut line = Line::series(sig.iter().zip(&levels).filter(|(s, _)| s.is_finite()).map(|(s, z)| [s.min(60.), *z]).collect(), *color);
+                line.width_pt = 0.9;
+                if *color == 3 {
+                    line.dash = Some("1.6 1.0".into());
+                }
+                keys.push(line.legend(*name));
+                p.push(Layer::Line(line));
+            }
+            if col == 0 {
+                let mut legend = Legend::new(keys);
+                legend.columns = 2;
+                legend.position = LegendPosition::OutsideAboveCenter;
+                p.legend = Some(legend);
+            }
+            fig.panels.push(p);
+            fig.labels.push(Label::new(format!(r"${})$ {}", ["a", "b"][col], if *day { "Day" } else { "Night" }), x0 + 2., 20.));
+        }
+        for ext in ["png", "svg"] {
+            fig.save(out.join(format!("prior.{ext}"))).context("prior")?;
+        }
+        for (c, n, a1, a2) in &rows {
+            println!("prior scatter {c:5} {n:32} 250-400 km {a1:6.1} m/s  400-600 km {a2:6.1} m/s");
+        }
+        for (n, g) in [("LP480 no prior", &npn), ("LP480 no prior, kernel-averaged", &npk)] {
+            let (e, u, _) = drifts(&np, g, &levels, 2024.04)?;
+            let count = e.iter().filter(|v| v.is_finite()).count();
+            println!("drift {n}: {count} of 48 windows; successive-difference sigma east {:.1} up {:.1} m/s", successive_sigma(&e), successive_sigma(&u));
         }
     }
     Ok(())
