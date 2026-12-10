@@ -1,10 +1,13 @@
 """Collect one UTC day of LP480 and one of alternating-code (AC) 30-minute window fits.
 
-Usage: memo115_extract.py LP_SNAPSHOT_DIR LP_DAY AC_FITS_DIR AC_DAY OUTPUT.h5
+Usage: memo115_extract.py LP_SNAPSHOT_DIR LP_DAY AC_FITS_DIR AC_DAY OUTPUT.h5 [--lp-velocity DIR]
 
 LP_SNAPSHOT_DIR holds compact LP480 window fits named <window start UTC s>.h5
 (range-corrected calibrated snapshot). AC_FITS_DIR holds AC shared-composition
 beam fits named <window start>_az<raw>_el<raw>.h5. Days are YYYYMMDD (UTC).
+--lp-velocity takes LP velocity, detection significance and fit status from
+another snapshot of the same day (a refit on the same gates, before the range
+relabel), keeping range, altitude and density of LP_SNAPSHOT_DIR.
 
 Groups lp/ and ac/ hold [window, beam, gate] arrays padded with NaN:
   range_km, altitude_km, los_velocity_m_s (positive toward the radar), ne_m3,
@@ -82,6 +85,18 @@ def lp_day(root, day):
     return rows
 
 
+def lp_override(rows, root, day):
+    """Velocity and fit status from a refit snapshot on the same gates."""
+    refit = lp_day(root, day)
+    assert refit.keys() == rows.keys(), "refit windows and beams differ"
+    for k, r in rows.items():
+        q = refit[k]
+        assert len(q["altitude_km"]) == len(r["altitude_km"]), "refit gates differ"
+        for f in ("los_velocity_m_s", "short_lag_detection_sigma", "ok"):
+            r[f] = q[f]
+    return rows
+
+
 def ac_day(root, day):
     t0 = day_start(day)
     rows = {}
@@ -113,11 +128,15 @@ def main():
     p.add_argument("ac_root", type=Path)
     p.add_argument("ac_day")
     p.add_argument("output", type=Path)
+    p.add_argument("--lp-velocity", type=Path)
     a = p.parse_args()
+    lp = lp_day(a.lp_root, a.lp_day)
+    if a.lp_velocity:
+        lp = lp_override(lp, a.lp_velocity, a.lp_day)
     tmp = a.output.with_suffix(".partial.h5")
     with h5py.File(tmp, "w") as f:
         for name, rows, day, src, fields in [
-            ("lp", lp_day(a.lp_root, a.lp_day), a.lp_day, a.lp_root,
+            ("lp", lp, a.lp_day, a.lp_root,
              ["altitude_km", "range_km", "los_velocity_m_s", "ne_m3", "short_lag_detection_sigma"]),
             ("ac", ac_day(a.ac_root, a.ac_day), a.ac_day, a.ac_root,
              ["altitude_km", "range_km", "los_velocity_m_s", "ne_m3"]),
@@ -134,6 +153,8 @@ def main():
             g["ok"] = ok
             g.attrs["source"] = str(src)
             g.attrs["day"] = day
+            if name == "lp" and a.lp_velocity:
+                g.attrs["velocity_source"] = str(a.lp_velocity)
             print(name, day, len(beams), "beams", len(rows), "beam windows", int((ok == 1).sum()), "converged", int((ok == 2).sum()), "iteration limit")
         f["lp/los_velocity_m_s"].attrs["sign"] = "Positive toward the radar"
         f["ac/los_velocity_m_s"].attrs["sign"] = "Positive toward the radar"
