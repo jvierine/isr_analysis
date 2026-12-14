@@ -120,13 +120,6 @@ fn main() -> Result<()> {
         .map(|c| windows(root, c))
         .into_iter()
         .collect::<Result<Vec<_>>>()?;
-    let system_max = stages
-        .iter()
-        .flatten()
-        .map(|w| w.system_temperature)
-        .filter(|v| v.is_finite())
-        .fold(0., f64::max);
-    let temperature_limit = (system_max / 100.).ceil().max(1.) * 100.;
     let last_minute = stages
         .iter()
         .flatten()
@@ -181,7 +174,7 @@ fn main() -> Result<()> {
         });
         fig.height_mm = 180.;
         fig.raster_dpi = dpi;
-        let title = Label::new("BELLA · 4 Dec 2026 · Avaruus", 160., 8.);
+        let title = Label::new("BELLA · 4 Dec 2026 · Avaruus", 160., 7.);
         fig.labels.push(title);
         fig.labels.push(Label::new(
             format!(
@@ -192,11 +185,11 @@ fn main() -> Result<()> {
                 stages[active].len()
             ),
             160.,
-            17.,
+            14.,
         ));
         for field in 0..4 {
-            let x = if field % 2 == 0 { 20. } else { 178. };
-            let y = if field < 2 { 24. } else { 80. };
+            let x = if field % 2 == 0 { 20. } else { 170. };
+            let y = if field < 2 { 20. } else { 82. };
             let mut axes = Axes::new(
                 [0., xmax],
                 [80., 763.5],
@@ -204,8 +197,12 @@ fn main() -> Result<()> {
                 if field % 2 == 0 { "Altitude (km)" } else { "" },
             );
             axes.xticks = if field < 2 { vec![] } else { ticks.clone() };
-            axes.yticks = vec![80., 250., 500., 750.];
-            let mut panel = Panel::new(Rect::new(x, y, 112., 48.), axes);
+            axes.yticks = if field % 2 == 0 {
+                vec![80., 250., 500., 750.]
+            } else {
+                vec![]
+            };
+            let mut panel = Panel::new(Rect::new(x, y, 120., 56.), axes);
             let limits = LIMITS[field];
             let scale = fig.scale(Scale::new(
                 limits,
@@ -224,7 +221,7 @@ fn main() -> Result<()> {
             )?;
             fig.panels.push(panel);
             fig.colorbars.push(Colorbar::new(
-                Rect::new(x + 116., y, 2.8, 48.),
+                Rect::new(x + 124., y, 2.8, 56.),
                 scale,
                 LABELS[field],
                 if field == 0 {
@@ -236,12 +233,13 @@ fn main() -> Result<()> {
         }
         let mut axes = Axes::new(
             [0., xmax],
-            [0., temperature_limit],
+            [0., 1000.],
             "UTC hour",
             r"$T_{\mathrm{sys}}$ (K)",
         );
         axes.xticks = ticks.clone();
-        let mut panel = Panel::new(Rect::new(20., 143., 270., 22.), axes);
+        axes.yticks = vec![0., 500., 1000.];
+        let mut panel = Panel::new(Rect::new(20., 153., 270., 14.), axes);
         let mut points = Vec::new();
         for (i, &v) in tsys.iter().chain(std::iter::once(&f64::NAN)).enumerate() {
             if v.is_finite() {
