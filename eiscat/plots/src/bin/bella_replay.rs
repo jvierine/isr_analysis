@@ -1,0 +1,217 @@
+use anyhow::{ensure, Context, Result};
+use rustplotlib::*;
+use std::{fs, path::Path, time::UNIX_EPOCH};
+
+const FIELDS: [&str; 4] = [
+    "electron_density_m3",
+    "electron_temperature_k",
+    "ion_temperature_k",
+    "spectral_velocity_m_s",
+];
+const LABELS: [&str; 4] = [
+    r"$\log_{10} N_e$ (m$^{-3}$)",
+    r"$T_e$ (K)",
+    r"$T_i$ (K)",
+    r"$v_i$ (m s$^{-1}$)",
+];
+const LIMITS: [[f64; 2]; 4] = [[9., 12.], [0., 5000.], [0., 3500.], [-1000., 1000.]];
+const CADENCES: [usize; 3] = [1800, 540, 60];
+const HEIGHTS: [f64; 29] = [
+    80., 90., 112.5, 137.5, 162.5, 187.5, 212.5, 237.5, 262.5, 287.5, 312.5, 337.5, 362.5, 387.5,
+    412.5, 437.5, 462.5, 487.5, 512.5, 537.5, 562.5, 587.5, 612.5, 637.5, 662.5, 687.5, 712.5,
+    737.5, 763.5,
+];
+
+struct ResultWindow {
+    finished: f64,
+    minute: usize,
+    width: usize,
+    values: Vec<[f64; 4]>,
+    system_temperature: f64,
+}
+
+fn windows(root: &Path, cadence: usize) -> Result<Vec<ResultWindow>> {
+    let mut windows = Vec::new();
+    for entry in fs::read_dir(root.join(cadence.to_string()))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("h5") {
+            continue;
+        }
+        let h = hdf5::File::open(&path)?;
+        let read = |key| h.dataset(key)?.read_raw::<f64>();
+        let tag: usize = path
+            .file_stem()
+            .context("Missing UTC tag")?
+            .to_string_lossy()
+            .parse()?;
+        let minute = tag / 10000 * 60 + tag / 100 % 100;
+        let altitude = read("altitude_km")?;
+        let mut values = vec![[f64::NAN; 4]; HEIGHTS.len() - 1];
+        for (field, key) in FIELDS.iter().enumerate() {
+            for (&height, val) in altitude.iter().zip(read(key)?) {
+                if let Some(row) = HEIGHTS
+                    .windows(2)
+                    .position(|p| (p[0]..p[1]).contains(&height))
+                {
+                    values[row][field] = if field == 0 { val.log10() } else { val };
+                }
+            }
+        }
+        windows.push(ResultWindow {
+            finished: entry
+                .metadata()?
+                .modified()?
+                .duration_since(UNIX_EPOCH)?
+                .as_secs_f64(),
+            minute,
+            width: cadence / 60,
+            values,
+            system_temperature: if h
+                .attr_names()?
+                .iter()
+                .any(|name| name == "system_temperature_k")
+            {
+                h.attr("system_temperature_k")?.read_scalar()?
+            } else {
+                f64::NAN
+            },
+        });
+    }
+    windows.sort_by(|a, b| a.finished.total_cmp(&b.finished));
+    Ok(windows)
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    ensure!(
+        args.len() == 2,
+        "Usage: bella_replay RUN_DIRECTORY FRAME_DIRECTORY"
+    );
+    let root = Path::new(&args[0]);
+    let output = Path::new(&args[1]);
+    fs::create_dir_all(output)?;
+    let epoch = |name| -> Result<f64> { Ok(fs::read_to_string(root.join(name))?.trim().parse()?) };
+    let start = epoch("start_epoch")?;
+    let finish = epoch("finish_epoch")?;
+    let stage_times = [
+        epoch("start_1800")?,
+        epoch("start_540")?,
+        epoch("start_60")?,
+    ];
+    let stages = CADENCES
+        .map(|c| windows(root, c))
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    let system_max = stages
+        .iter()
+        .flatten()
+        .map(|w| w.system_temperature)
+        .filter(|v| v.is_finite())
+        .fold(0., f64::max);
+    let temperature_limit = (system_max / 100.).ceil().max(1.) * 100.;
+    let steps_per_s = 2.;
+    let nframes = ((finish - start) * steps_per_s).ceil() as usize + 1;
+    let time: Vec<_> = (0..=1440).map(|m| m as f64 / 60.).collect();
+    let mut grid = vec![[f64::NAN; 4]; 1440 * (HEIGHTS.len() - 1)];
+    let mut tsys = vec![f64::NAN; 1440];
+    let mut cursor = [0; 3];
+    for frame in 0..nframes {
+        let now = (start + frame as f64 / steps_per_s).min(finish);
+        for (stage, windows) in stages.iter().enumerate() {
+            while let Some(window) = windows.get(cursor[stage]).filter(|w| w.finished <= now) {
+                for min in window.minute..(window.minute + window.width).min(1440) {
+                    tsys[min] = window.system_temperature;
+                    for (row, value) in window.values.iter().enumerate() {
+                        grid[row * 1440 + min] = *value;
+                    }
+                }
+                cursor[stage] += 1;
+            }
+        }
+        let active = stage_times.iter().rposition(|&t| t <= now).unwrap_or(0);
+        let mut fig = Figure::new(IntendedUse::Custom {
+            width_mm: 320.,
+            font_pt: 12.,
+        });
+        fig.height_mm = 180.;
+        fig.raster_dpi = 152.4;
+        let title = Label::new("EISCAT BELLA · 4 December 2026", 160., 8.);
+        fig.labels.push(title);
+        fig.labels.push(Label::new(
+            format!(
+                "{:.1} s elapsed  ·  {} min integration  ·  {}/{} windows complete",
+                now - start,
+                CADENCES[active] / 60,
+                cursor[active],
+                stages[active].len()
+            ),
+            160.,
+            17.,
+        ));
+        for field in 0..4 {
+            let x = if field % 2 == 0 { 20. } else { 178. };
+            let y = if field < 2 { 24. } else { 80. };
+            let mut axes = Axes::new(
+                [0., 24.],
+                [80., 763.5],
+                "",
+                if field % 2 == 0 { "Altitude (km)" } else { "" },
+            );
+            axes.xticks = if field < 2 {
+                vec![]
+            } else {
+                vec![0., 6., 12., 18., 24.]
+            };
+            axes.yticks = vec![80., 250., 500., 750.];
+            let mut panel = Panel::new(Rect::new(x, y, 112., 48.), axes);
+            let limits = LIMITS[field];
+            let scale = fig.scale(Scale::new(
+                limits,
+                Normalization::Linear,
+                if field == 3 {
+                    ColorMap::diverging()
+                } else {
+                    ColorMap::storm()
+                },
+            )?);
+            panel.pcolormesh(
+                time.clone(),
+                HEIGHTS.to_vec(),
+                grid.iter().map(|v| v[field]).collect(),
+                scale,
+            )?;
+            fig.panels.push(panel);
+            fig.colorbars.push(Colorbar::new(
+                Rect::new(x + 116., y, 2.8, 48.),
+                scale,
+                LABELS[field],
+                vec![limits[0], 0.5 * (limits[0] + limits[1]), limits[1]],
+            ));
+        }
+        let mut axes = Axes::new(
+            [0., 24.],
+            [0., temperature_limit],
+            "UTC hour",
+            r"$T_{\mathrm{sys}}$ (K)",
+        );
+        axes.xticks = vec![0., 3., 6., 9., 12., 15., 18., 21., 24.];
+        let mut panel = Panel::new(Rect::new(20., 143., 270., 22.), axes);
+        for run in tsys.split(|v| !v.is_finite()) {
+            if run.is_empty() {
+                continue;
+            }
+            let first =
+                (run.as_ptr() as usize - tsys.as_ptr() as usize) / std::mem::size_of::<f64>();
+            let points = run
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &v)| [[time[first + i], v], [time[first + i + 1], v]])
+                .collect();
+            panel.push(Layer::Line(Line::new(points, "#087a83")));
+        }
+        fig.panels.push(panel);
+        fig.save(output.join(format!("{frame:06}.png")))?;
+    }
+    Ok(())
+}
