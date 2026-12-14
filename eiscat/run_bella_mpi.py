@@ -10,11 +10,9 @@ import socket
 import subprocess
 import time
 
-from mpi4py import MPI
-
-
 CADENCES = (1800, 540, 60)
 WORK, DONE, STOP = 1, 2, 3
+MPI = None
 
 
 def tag(seconds):
@@ -175,6 +173,7 @@ def run_scheduler(comm, paths, placements, started):
 
 
 def main():
+    global MPI
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("binary", "layout", "records", "output"):
         parser.add_argument(name, type=lambda value: Path(value).resolve())
@@ -182,16 +181,17 @@ def main():
     parser.add_argument("--shared-memory", action="store_true",
                         help="use the same queue on a single node without MPI workers")
     paths = parser.parse_args()
-    comm = MPI.COMM_WORLD
     started = time.time()
-    rank = comm.Get_rank()
     affinity = os.sched_getaffinity(0)
     if paths.shared_memory:
-        if comm.Get_size() != 1:
+        if int(os.environ.get("OMPI_COMM_WORLD_SIZE", "1")) != 1:
             raise RuntimeError("launch --shared-memory without mpirun")
         placements = [(socket.gethostname(), {cpu}) for cpu in sorted(affinity)]
         run_scheduler(None, paths, placements, started)
         return
+    from mpi4py import MPI
+    comm = MPI.COMM_WORLD
+    rank = comm.Get_rank()
     placements = comm.gather((socket.gethostname(), affinity))
     if rank == 0:
         # Each rank reserves one distinct physical-core binding. A one-rank
@@ -214,4 +214,6 @@ if __name__ == "__main__":
     except Exception:
         import traceback
         traceback.print_exc()
-        MPI.COMM_WORLD.Abort(1)
+        if MPI is not None:
+            MPI.COMM_WORLD.Abort(1)
+        raise SystemExit(1)
