@@ -170,6 +170,9 @@ fn main() -> Result<()> {
         for (stage, windows) in stages.iter().enumerate() {
             while let Some(window) = windows.get(cursor[stage]).filter(|w| w.finished <= now) {
                 for min in window.minute..(window.minute + window.width).min(minutes) {
+                    if resolution[min] > stage + 1 {
+                        continue;
+                    }
                     tsys[min] = window.system_temperature;
                     resolution[min] = stage + 1;
                     for (row, value) in window.values.iter().enumerate() {

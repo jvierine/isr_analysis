@@ -55,6 +55,15 @@ def fit_window(paths, payload, original_affinity):
         env.pop(option, None)
     for option, path in zip(("EISCAT_INITIAL_PROFILE", "EISCAT_INITIAL_PROFILE_RIGHT"), seeds):
         env[option] = str(path)
+    if env.get("EISCAT_BELLA_ADAPTIVE") == "1":
+        for option in ("EISCAT_LAG_COVARIANCE", "EISCAT_ADAPTIVE_TOPSIDE", "EISCAT_VALIDATE_HOLDOUT"):
+            env.pop(option, None)
+        env["EISCAT_TOPSIDE_GATE_WIDTH_KM"] = "25"
+        if cadence == 540:
+            env["EISCAT_LAG_COVARIANCE"] = "estimate"
+        elif cadence == 60:
+            env["EISCAT_LAG_COVARIANCE"] = "fit"
+            env["EISCAT_ADAPTIVE_TOPSIDE"] = "1"
     env.update(RAYON_NUM_THREADS=str(len(cores)), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
     try:
         os.sched_setaffinity(0, cores)
