@@ -91,6 +91,23 @@ fn main() -> Result<()> {
     let root = Path::new(&args[0]);
     let output = Path::new(&args[1]);
     fs::create_dir_all(output)?;
+    let render_setting = |key, default| -> Result<usize> {
+        Ok(match std::env::var(key) {
+            Ok(value) => value.parse()?,
+            Err(_) => default,
+        })
+    };
+    let workers = render_setting("BELLA_REPLAY_SHARDS", 1)?;
+    let worker = render_setting("BELLA_REPLAY_SHARD", 0)?;
+    ensure!(
+        worker < workers,
+        "Replay shard must be less than shard count"
+    );
+    let dpi = match render_setting("BELLA_REPLAY_HEIGHT", 1080)? {
+        1080 => 152.4,
+        2160 => 304.8,
+        _ => anyhow::bail!("Replay height must be 1080 or 2160"),
+    };
     let epoch = |name| -> Result<f64> { Ok(fs::read_to_string(root.join(name))?.trim().parse()?) };
     let start = epoch("start_epoch")?;
     let finish = epoch("finish_epoch")?;
@@ -146,6 +163,9 @@ fn main() -> Result<()> {
                 cursor[stage] += 1;
             }
         }
+        if frame % workers != worker {
+            continue;
+        }
         if frame + 1 == nframes {
             for (min, _) in resolution.iter().enumerate().filter(|(_, &s)| s != 3) {
                 tsys[min] = f64::NAN;
@@ -157,15 +177,15 @@ fn main() -> Result<()> {
         let active = stage_times.iter().rposition(|&t| t <= now).unwrap_or(0);
         let mut fig = Figure::new(IntendedUse::Custom {
             width_mm: 320.,
-            font_pt: 12.,
+            font_pt: 14.,
         });
         fig.height_mm = 180.;
-        fig.raster_dpi = 152.4;
-        let title = Label::new("EISCAT BELLA · 4 December 2026 · Avaruus", 160., 8.);
+        fig.raster_dpi = dpi;
+        let title = Label::new("BELLA · 4 Dec 2026 · Avaruus", 160., 8.);
         fig.labels.push(title);
         fig.labels.push(Label::new(
             format!(
-                "{:.1} s elapsed  ·  {} min fit  ·  {}/{} windows",
+                "{:.1} s  ·  {} min fit  ·  {}/{} windows",
                 now - start,
                 CADENCES[active] / 60,
                 cursor[active],
