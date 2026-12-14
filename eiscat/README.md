@@ -133,3 +133,15 @@ Run `conda run -n base python eiscat/validate_bella_range_response.py bellaVinit
 for the offline spatial-response check. Render the HDF5 with the
 `bella_width` Rustplotlib binary in `eiscat/plots`. This check uses a fixed
 ion-line shape and equal lag-group weights.
+
+Run `bash code/eiscat/run_bella_covariance.sh RUN_DIRECTORY` from the BELLA
+experiment directory for the full-record 30-, 9-, and 1-minute pass.
+The 1-minute stage tries 25, 50, 75, 100, 125, and 150 km altitude gates
+at centers from 450 to 750 km. It accepts the narrowest converged fit
+with record-based standard errors at most 25% in density and 100 m/s in
+velocity. Exhausted gates retain diagnostics and have NaN plasma
+parameters. The gate group records the requested width and sampled
+slant-range bounds. Input samples are capped at 1,338 km slant range.
+The 1-minute stage uses lag correlations from nearby 25 km, 9-minute
+fits, including for wider gates. Wider-gate error estimates use the
+records actually fitted at that width.

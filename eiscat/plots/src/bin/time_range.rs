@@ -86,11 +86,7 @@ fn main() -> Result<()> {
         6.,
     ));
     let mut fields = vec![
-        (
-            "electron_temperature_k",
-            r"$T_e$ (K)",
-            [0., 5000.],
-        ),
+        ("electron_temperature_k", r"$T_e$ (K)", [0., 5000.]),
         ("ion_temperature_k", r"$T_i$ (K)", [0., 3500.]),
         (
             "spectral_velocity_m_s",
@@ -121,20 +117,14 @@ fn main() -> Result<()> {
                 .map(|i| {
                     colors
                         .sample(i as f64 / 255.)
-                        .map(|v| 0.55 * v as f64 / 255. + 0.45 * 0.69)
+                        .map(|v| 0.20 * v as f64 / 255. + 0.80)
                 })
                 .collect(),
         )?;
         let scale = figure.scale(Scale::new(limits, Normalization::Linear, colors)?);
         let flagged_scale = figure.scale(Scale::new(limits, Normalization::Linear, muted)?);
-        let gray_scale = figure.scale(Scale::new(
-            [0., 1.],
-            Normalization::Linear,
-            ColorMap::new(vec![[0.82; 3]; 2])?,
-        )?);
         let mut grid = vec![f64::NAN; nr * nt];
         let mut flagged = grid.clone();
-        let mut unavailable = grid.clone();
         for (&slot, path) in &profiles {
             fill(
                 path,
@@ -145,7 +135,6 @@ fn main() -> Result<()> {
                 vhf,
                 &mut grid,
                 &mut flagged,
-                &mut unavailable,
             )?;
         }
         let y = 12. + panel as f64 * 51.;
@@ -169,12 +158,6 @@ fn main() -> Result<()> {
             axes.yticks = vec![80., 150., 250., 350., 450., 550., 650., 750.];
         }
         let mut p = Panel::new(Rect::new(23., y, 155., 46.), axes);
-        p.pcolormesh(
-            time_edges.clone(),
-            range_edges.clone(),
-            unavailable,
-            gray_scale,
-        )?;
         p.pcolormesh(
             time_edges.clone(),
             range_edges.clone(),
@@ -217,7 +200,7 @@ fn main() -> Result<()> {
         ));
     }
     figure.labels.push(Label::new(
-        "Muted: uncertain fit. Gray: gate without a finite estimate.",
+        "Faint: uncertain fit (20% opacity). White: missing estimate.",
         124.,
         figure.height_mm - 3.,
     ));
@@ -237,7 +220,6 @@ fn fill(
     altitude_axis: bool,
     grid: &mut [f64],
     flagged: &mut [f64],
-    unavailable: &mut [f64],
 ) -> Result<()> {
     let h = hdf5::File::open(path)?;
     let read = |name: &str| h.dataset(name)?.read_raw::<f64>();
@@ -287,7 +269,6 @@ fn fill(
             750. if altitude_axis => (737.5..*edges.last().unwrap()).contains(&height),
             _ => (z - 12.5..z + 12.5).contains(&height),
         }) else {
-            unavailable[index] = 0.;
             continue;
         };
         let value = if field == 0 {
@@ -301,8 +282,6 @@ fn fill(
             } else {
                 flagged[index] = value;
             }
-        } else {
-            unavailable[index] = 0.;
         }
     }
     Ok(())
