@@ -175,8 +175,16 @@ pub fn run(args: &[String]) -> Result<()> {
         + timestamps.iter().copied().reduce(f64::max).unwrap())
         * 0.5;
     let msis = drivers.as_ref().map(|_| rmsis::Model::new());
+    let include_decoded_zero =
+        expected == 28946 && std::env::var("EISCAT_BELLA_DECODED_ZERO_LAG").as_deref() == Ok("1");
     let block_groups: Vec<_> = (0..address.len())
-        .filter(|&i| blocks[i] == block as f64 && kind[i] == 115. && code[i] == 1. && lag[i] > 0.)
+        .filter(|&i| {
+            blocks[i] == block as f64
+                && kind[i] == 115.
+                && code[i] == 1.
+                && (lag[i] > 0.
+                    || (include_decoded_zero && lag[i] == 0. && bac.get(i) == Some(&-1.)))
+        })
         .collect();
     ensure!(
         !block_groups.is_empty(),
@@ -378,7 +386,11 @@ pub fn run(args: &[String]) -> Result<()> {
                         / (n * (n - 1.)))
                         .sqrt()
                 };
-                let sigma = [se(false), se(true)];
+                // Zero lag is a real measurement. BELLA's narrow decoded
+                // group rejects the stationary noise term. The separate
+                // broad power profile has a background reference and a
+                // different range response, so it is not a narrow gate lag.
+                let sigma = [se(false), if lag[g] == 0. { 1e100 } else { se(true) }];
                 if !sigma.iter().all(|v| v.is_finite() && *v > 0.) {
                     continue;
                 }
@@ -401,7 +413,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     kernel: kernel.into(),
                 });
                 products.push(Product {
-                    value: [mean.re, mean.im],
+                    value: [mean.re, if lag[g] == 0. { 0. } else { mean.im }],
                     sigma,
                 });
                 lags.push(lag[g]);
@@ -601,6 +613,98 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     ensure!(!diagnostics.is_empty(), "No fit gates");
     let out = File::create_excl(&args[1])?;
+    out.new_attr::<u8>()
+        .create("includes_bella_decoded_zero_lag")?
+        .write_scalar(&u8::from(include_decoded_zero))?;
+    if include_decoded_zero {
+        for g in (0..address.len()).filter(|&g| {
+            blocks[g] == block as f64
+                && kind[g] == 115.
+                && code[g] == 1.
+                && lag[g] == 0.
+                && bac[g] >= 0.
+                && cal[g] >= 0.
+        }) {
+            let bg = bac[g] as usize;
+            let cg = cal[g] as usize;
+            let noise: Vec<_> = records
+                .iter()
+                .zip(&calibration)
+                .enumerate()
+                .filter_map(|(i, ((data, _, _, _), factors))| {
+                    let kelvin = group_mean(data, bg) * factors[cg];
+                    kelvin.is_finite().then_some((i, kelvin))
+                })
+                .collect();
+            if noise.len() < 4 {
+                continue;
+            }
+            let n = noise.len() as f64;
+            let reference = noise.iter().map(|&(_, t)| t).sum::<f64>() / n;
+            let reference_var = noise
+                .iter()
+                .map(|&(_, t)| (t - reference).powi(2))
+                .sum::<f64>()
+                / (n * (n - 1.));
+            let mut range_km = Vec::new();
+            let mut corrected = Vec::new();
+            let mut corrected_se = Vec::new();
+            let mut shared_cov = Vec::new();
+            for j in 0..count[g] as usize {
+                let addr = address[g] as usize + j * stride[g] as usize;
+                let signal: Vec<_> = noise
+                    .iter()
+                    .map(|&(i, _)| records[i].0[addr].re * calibration[i][cg] / accum[g])
+                    .collect();
+                let mean = signal.iter().sum::<f64>() / n;
+                let variance = signal
+                    .iter()
+                    .zip(&noise)
+                    .map(|(&s, &(_, b))| ((s - mean) - (b - reference)).powi(2))
+                    .sum::<f64>()
+                    / (n * (n - 1.));
+                let covariance = signal
+                    .iter()
+                    .zip(&noise)
+                    .map(|(&s, &(_, b))| (s - mean) * (b - reference))
+                    .sum::<f64>()
+                    / (n * (n - 1.));
+                range_km.push((range[g] + j as f64 * step[g]) * unit_km);
+                corrected.push(mean - reference);
+                corrected_se.push(variance.sqrt());
+                shared_cov.push(covariance);
+            }
+            let diagnostic = out.create_group(&format!("broad_zero_lag_{g}"))?;
+            diagnostic
+                .new_attr::<f64>()
+                .create("background_kelvin")?
+                .write_scalar(&reference)?;
+            diagnostic
+                .new_attr::<f64>()
+                .create("background_mean_variance_kelvin2")?
+                .write_scalar(&reference_var)?;
+            diagnostic
+                .new_attr::<f64>()
+                .create("response_width_km")?
+                .write_scalar(&(width[g] * unit_km))?;
+            diagnostic
+                .new_dataset_builder()
+                .with_data(&range_km)
+                .create("slant_range_km")?;
+            diagnostic
+                .new_dataset_builder()
+                .with_data(&corrected)
+                .create("background_subtracted_kelvin")?;
+            diagnostic
+                .new_dataset_builder()
+                .with_data(&corrected_se)
+                .create("standard_error_kelvin")?;
+            diagnostic
+                .new_dataset_builder()
+                .with_data(&shared_cov)
+                .create("signal_background_mean_covariance_kelvin2")?;
+        }
+    }
     if !tsys.is_empty() {
         tsys.sort_by(f64::total_cmp);
         out.new_attr::<f64>()
