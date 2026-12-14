@@ -4,6 +4,7 @@ use anyhow::{ensure, Context, Result};
 use bzip2::read::BzDecoder;
 use chrono::Datelike;
 use hdf5::File;
+use nalgebra::DMatrix;
 use num_complex::Complex64 as C;
 use rayon::prelude::*;
 use std::{io::Read, sync::Arc};
@@ -201,7 +202,14 @@ pub fn run(args: &[String]) -> Result<()> {
         !low_vhf || iri.is_some(),
         "Low-altitude BELLA fits require IRI ion composition"
     );
+    let covariance_mode = std::env::var("EISCAT_LAG_COVARIANCE").unwrap_or_default();
+    ensure!(
+        matches!(covariance_mode.as_str(), "" | "estimate" | "fit"),
+        "Unknown lag covariance mode"
+    );
+    let validate_holdout = std::env::var("EISCAT_VALIDATE_HOLDOUT").as_deref() == Ok("1");
     let mut initial = Vec::new();
+    let mut covariance_sources = Vec::new();
     for path in ["EISCAT_INITIAL_PROFILE", "EISCAT_INITIAL_PROFILE_RIGHT"]
         .into_iter()
         .filter_map(std::env::var_os)
@@ -243,6 +251,9 @@ pub fn run(args: &[String]) -> Result<()> {
             + t.iter().copied().reduce(f64::max).unwrap())
             * 0.5;
         initial.push((midpoint, values));
+        if covariance_mode == "fit" {
+            covariance_sources.push((midpoint, profile));
+        }
     }
     let calibration_groups = block_groups
         .iter()
@@ -308,6 +319,8 @@ pub fn run(args: &[String]) -> Result<()> {
             let fit_frequency: Vec<_> = frequency_nodes.iter().map(|node| node.2).collect();
             let mut products = Vec::new();
             let mut retained_records = Vec::new();
+            let mut validation_records = Vec::new();
+            let mut group_ids = Vec::new();
             let mut terms = Vec::new();
             let mut lags = Vec::new();
             let mut response_width: f64 = 0.;
@@ -365,6 +378,17 @@ pub fn run(args: &[String]) -> Result<()> {
                     }
                 }
                 values.retain(|(_, v)| v.re.is_finite() && v.im.is_finite());
+                let mut validation = Vec::new();
+                if validate_holdout {
+                    values.retain(|&(record, value)| {
+                        if (records[record].3 as usize / 12) % 5 == 2 {
+                            validation.push(value);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
                 reject_transients(&mut values);
                 if values.len() < 4 {
                     continue;
@@ -419,6 +443,8 @@ pub fn run(args: &[String]) -> Result<()> {
                 lags.push(lag[g]);
                 inlier_counts.push(values.len() as u64);
                 retained_records.push(values);
+                validation_records.push(validation);
+                group_ids.push(g as u64);
                 ranges.extend(samples.iter().map(|&(_, r)| r));
                 response_width = response_width.max(width[g] * unit_km);
             }
@@ -526,7 +552,71 @@ pub fn run(args: &[String]) -> Result<()> {
                 he_fraction: fractions[5],
                 o_fraction: heavy,
             };
-            let fit = problem.solve_with_temperature_constraint(
+            let correlation = if covariance_mode == "estimate" {
+                let mut samples = DMatrix::zeros(records.len(), 2 * group_ids.len());
+                for (lag, values) in retained_records.iter().enumerate() {
+                    let observed = &problem.products[lag];
+                    let n = ((values.len() - 1) as f64 * values.len() as f64).sqrt();
+                    for &(record, value) in values {
+                        samples[(record, 2 * lag)] =
+                            (value.re / scale - observed.value[0]) / (n * observed.sigma[0]);
+                        if lags[lag] != 0. {
+                            samples[(record, 2 * lag + 1)] =
+                                (value.im / scale - observed.value[1]) / (n * observed.sigma[1]);
+                        }
+                    }
+                }
+                Some(samples.transpose() * samples)
+            } else {
+                None
+            };
+            let mut used_covariance = false;
+            let whitening = if let Some((_, source)) = covariance_sources
+                .iter()
+                .filter(|(_, f)| f.link_exists(&format!("gates/{center}/lag_correlation")))
+                .min_by(|(a, _), (b, _)| (a - mid_utc).abs().total_cmp(&(b - mid_utc).abs()))
+            {
+                let group = source.group(&format!("gates/{center}"))?;
+                let ids = group.dataset("lag_group_id")?.read_raw::<u64>()?;
+                let cols = group.dataset("lag_correlation")?.read_raw::<f64>()?;
+                let n = 2 * ids.len();
+                ensure!(cols.len() == n * n, "Invalid seed lag correlation");
+                let source = DMatrix::from_column_slice(n, n, &cols);
+                let indices: Vec<_> = group_ids
+                    .iter()
+                    .flat_map(|g| {
+                        let i = ids.iter().position(|candidate| candidate == g);
+                        [i.map(|i| 2 * i), i.map(|i| 2 * i + 1)]
+                    })
+                    .collect();
+                let m = indices.len();
+                // Shrink toward independent components before inversion.
+                // Missing groups retain their target-window diagonal weights.
+                let corr = DMatrix::from_fn(m, m, |i, j| {
+                    if i == j {
+                        1.
+                    } else {
+                        indices[i]
+                            .zip(indices[j])
+                            .map_or(0., |(a, b)| 0.7 * source[(a, b)])
+                    }
+                });
+                let lower = corr
+                    .cholesky()
+                    .context("Lag correlation is not positive definite")?
+                    .l();
+                let mut factor = lower
+                    .try_inverse()
+                    .context("Cannot whiten lag correlation")?;
+                // The last residual is the independent fitted-background regularizer.
+                factor = factor.insert_row(m, 0.).insert_column(m, 0.);
+                factor[(m, m)] = 1.;
+                used_covariance = true;
+                Some(factor)
+            } else {
+                None
+            };
+            let fit = problem.solve_whitened(
                 &[seed],
                 100,
                 &[
@@ -535,10 +625,30 @@ pub fn run(args: &[String]) -> Result<()> {
                 ],
                 0.005,
                 equal_temperatures,
+                whitening.as_ref(),
             )?;
+            let mut holdout_score = [0.; 2];
+            if validate_holdout {
+                for (lag, values) in validation_records.iter().enumerate() {
+                    for v in values {
+                        for (component, value) in [v.re, v.im].into_iter().enumerate() {
+                            if lags[lag] == 0. && component == 1 {
+                                continue;
+                            }
+                            let sigma = problem.products[lag].sigma[component]
+                                * (retained_records[lag].len() as f64).sqrt();
+                            holdout_score[0] +=
+                                ((value / scale - fit.predicted[lag][component]) / sigma).powi(2);
+                            holdout_score[1] += 1.;
+                        }
+                    }
+                }
+            }
             let p = &fit.nodes[0];
             let mut covariance = [[f64::NAN; 4]; 4];
-            if let Some(influence) = problem.single_gate_influence(&fit, equal_temperatures)? {
+            if let Some(influence) =
+                problem.single_gate_influence(&fit, equal_temperatures, whitening.as_ref())?
+            {
                 let mut scores = vec![[0.; 4]; records.len()];
                 for (lag, values) in retained_records.iter().enumerate() {
                     let product = &problem.products[lag];
@@ -603,6 +713,10 @@ pub fn run(args: &[String]) -> Result<()> {
                 collision_rate,
                 equal_temperatures,
                 covariance,
+                group_ids,
+                correlation,
+                used_covariance,
+                holdout_score,
             );
             Ok(Some((row, diagnostic)))
         })
@@ -771,9 +885,31 @@ pub fn run(args: &[String]) -> Result<()> {
         collision_rate,
         equal_temperatures,
         covariance,
+        group_ids,
+        correlation,
+        used_covariance,
+        holdout_score,
     ) in diagnostics
     {
         let g = gates.create_group(&center.to_string())?;
+        if let Some(correlation) = correlation {
+            g.new_dataset_builder()
+                .with_data(&group_ids)
+                .create("lag_group_id")?;
+            g.new_dataset_builder()
+                .with_data(correlation.as_slice())
+                .create("lag_correlation")?;
+        }
+        if covariance_mode == "fit" {
+            g.new_attr::<u8>()
+                .create("used_lag_covariance")?
+                .write_scalar(&u8::from(used_covariance))?;
+        }
+        if validate_holdout {
+            g.new_dataset_builder()
+                .with_data(&holdout_score)
+                .create("holdout_standardized_sse_and_count")?;
+        }
         g.new_dataset_builder()
             .with_data::<_, f64, _>(&covariance)
             .create("record_hac_covariance_power_or_ne_ti_te_v")?;

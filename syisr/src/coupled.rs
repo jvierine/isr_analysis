@@ -194,7 +194,7 @@ impl Problem {
     }
     /// Linearized response of the four physical single-gate outputs to a
     /// change in each standardized observed lag component.
-    pub fn single_gate_influence(&self, fit: &Fit, tied: bool) -> Result<Option<Vec<[f64; 4]>>> {
+    pub fn single_gate_influence(&self, fit: &Fit, tied: bool, whitening: Option<&M<f64>>) -> Result<Option<Vec<[f64; 4]>>> {
         ensure!(self.knot_count == 1 && fit.nodes.len() == 1, "Expected one fitted gate");
         let Some(c) = &fit.transformed_covariance else { return Ok(None) };
         let c = M::from_column_slice(6, 6, c);
@@ -204,6 +204,9 @@ impl Problem {
                 j[(row, 1)] += j[(row, 2)];
                 j[(row, 2)] = 0.;
             }
+        }
+        if let Some(w) = whitening {
+            j = w.transpose() * (w * j);
         }
         let n = &fit.nodes[0];
         let units = [n.power_adu2, n.ti_k, n.te_k, 1000.];
@@ -588,6 +591,19 @@ impl Problem {
         score_tolerance: f64,
         equal_temperatures: bool,
     ) -> Result<Fit> {
+        self.solve_whitened(initial, max_iterations, fixed, score_tolerance, equal_temperatures, None)
+    }
+
+    /// Whiten the standardized residuals and Jacobian using a fixed factor.
+    pub fn solve_whitened(
+        &self,
+        initial: &[Node],
+        max_iterations: usize,
+        fixed: &[(usize, f64)],
+        score_tolerance: f64,
+        equal_temperatures: bool,
+        whitening: Option<&M<f64>>,
+    ) -> Result<Fit> {
         ensure!(
             !equal_temperatures
                 || (self.knot_count == 1 && fixed.iter().all(|&(i, _)| i != 1 && i != 2)),
@@ -601,7 +617,12 @@ impl Problem {
                     j[(row, 2)] = 0.;
                 }
             }
-            Ok((r, j))
+            if let Some(w) = whitening {
+                ensure!(w.nrows() == r.len() && w.ncols() == r.len(), "Invalid whitening shape");
+                Ok((w * r, if derivatives { w * j } else { j }))
+            } else {
+                Ok((r, j))
+            }
         };
         ensure!(
             score_tolerance.is_finite() && score_tolerance > 0. && score_tolerance <= 0.1,
@@ -810,7 +831,15 @@ impl Problem {
             .sum::<usize>()
             + 1)
         .saturating_sub(x.len() - fixed.len() - usize::from(equal_temperatures));
-        Ok(Fit{status:status.into(),iterations,chi_square:cost,degrees_of_freedom:dof,reduced_chi_square:cost/dof.max(1)as f64,nodes:x.as_slice().chunks(6).map(node).collect(),conditional_standard_error:se,transformed_covariance:cov.map(|c|c.as_slice().to_vec()),predicted:self.products.iter().enumerate().map(|(i,p)|[r[2*i]*p.sigma[0]+p.value[0],r[2*i+1]*p.sigma[1]+p.value[1]]).collect(),standardized_residual:r.as_slice()[..2*self.products.len()].chunks(2).map(|a|[a[0],a[1]]).collect(),objective_history:hist,active_bounds:active,normalized_gradient:ng,uncertainty:"Conditional diagonal-weight curvature; range/lag correlations and response uncertainty are not marginalized. Fraction errors at bounds are withheld.".into()})
+        if whitening.is_some() {
+            r = self.evaluate(&x, false)?.0;
+        }
+        let uncertainty = if whitening.is_some() {
+            "Conditional curvature with the supplied whitening matrix. Covariance estimation and response uncertainty are not marginalized."
+        } else {
+            "Conditional diagonal-weight curvature; range/lag correlations and response uncertainty are not marginalized. Fraction errors at bounds are withheld."
+        };
+        Ok(Fit{status:status.into(),iterations,chi_square:cost,degrees_of_freedom:dof,reduced_chi_square:cost/dof.max(1)as f64,nodes:x.as_slice().chunks(6).map(node).collect(),conditional_standard_error:se,transformed_covariance:cov.map(|c|c.as_slice().to_vec()),predicted:self.products.iter().enumerate().map(|(i,p)|[r[2*i]*p.sigma[0]+p.value[0],r[2*i+1]*p.sigma[1]+p.value[1]]).collect(),standardized_residual:r.as_slice()[..2*self.products.len()].chunks(2).map(|a|[a[0],a[1]]).collect(),objective_history:hist,active_bounds:active,normalized_gradient:ng,uncertainty:uncertainty.into()})
     }
 }
 fn a_span(p: f64, eps: f64, lo: f64, hi: f64) -> f64 {
