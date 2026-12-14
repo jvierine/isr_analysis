@@ -112,6 +112,25 @@ fn main() -> Result<()> {
     let epoch = |name| -> Result<f64> { Ok(fs::read_to_string(root.join(name))?.trim().parse()?) };
     let start = epoch("start_epoch")?;
     let finish = epoch("finish_epoch")?;
+    let mut core_load = Vec::new();
+    let core_log = root.join("core-load.log");
+    if demo && core_log.is_file() {
+        for line in fs::read_to_string(core_log)?.lines() {
+            let values = line
+                .split_whitespace()
+                .map(str::parse::<f64>())
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            ensure!(
+                values.len() == 129,
+                "Expected a timestamp and 128 CPU readings"
+            );
+            core_load.push((values[0], values[1..].to_vec()));
+        }
+        ensure!(
+            core_load.windows(2).all(|w| w[0].0 <= w[1].0),
+            "CPU samples must be in time order"
+        );
+    }
     let stage_times = [
         epoch("start_1800")?,
         epoch("start_540")?,
@@ -200,6 +219,39 @@ fn main() -> Result<()> {
             160.,
             if demo { 21. } else { 14. },
         ));
+        let sample = core_load.partition_point(|(epoch, _)| *epoch <= now);
+        if let Some((_, load)) = sample.checked_sub(1).and_then(|i| core_load.get(i)) {
+            let busy = load.iter().filter(|&&v| v >= 0.5).count();
+            fig.labels
+                .push(Label::new(format!("{busy}/128 cores busy"), 277., 6.));
+            let mut axes = Axes::new([0., 32.], [0., 16.], "", "");
+            axes.show_x_axis = false;
+            axes.show_y_axis = false;
+            let mut panel = Panel::new(Rect::new(253., 10., 48., 13.), axes);
+            let scale = fig.scale(Scale::new(
+                [0., 1.],
+                Normalization::Linear,
+                ColorMap::new(vec![[0.75, 0.18, 0.22], [0.03, 0.52, 0.32]])?,
+            )?);
+            let mut tiles = vec![f64::NAN; 32 * 16];
+            for (i, &reading) in load.iter().enumerate() {
+                tiles[(14 - 2 * (i / 16)) * 32 + 2 * (i % 16)] =
+                    if reading >= 0.5 { 1. } else { 0. };
+            }
+            let tile_edges = |size| {
+                (0..=size)
+                    .map(|i| {
+                        if i % 2 == 0 {
+                            i as f64
+                        } else {
+                            i as f64 + 0.65
+                        }
+                    })
+                    .collect()
+            };
+            panel.pcolormesh(tile_edges(32), tile_edges(16), tiles, scale)?;
+            fig.panels.push(panel);
+        }
         let fields: &[usize] = if demo { &[0, 3] } else { &[0, 1, 2, 3] };
         for &field in fields {
             let (x, y, width, height) = if demo {

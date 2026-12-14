@@ -89,3 +89,12 @@ noise diode calibration increment and matched background power.
 ffmpeg -framerate 2 -i 'frames/%06d.png' -vf 'fps=30,scale=1920:1080' \
   -c:v libx264 -pix_fmt yuv420p -movflags +faststart bella-replay.mp4
 ```
+
+To show measured processor activity in demo mode, run
+`python3 eiscat/monitor_cpu.py "$cores" > core-load.log` on the Linux fit
+host while running the fitter on the same comma-separated CPU list with
+`taskset -c "$cores"`. Select one hardware thread per physical core.
+Copy the log into the finished run directory and use `BELLA_REPLAY_DEMO=1`.
+The upper-right grid uses the most recent 250 ms measurement at each
+replay frame. Green indicates at least 50% busy time and red indicates
+less. These counters include any other processes scheduled on those CPUs.
