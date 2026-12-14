@@ -212,6 +212,7 @@ def main():
         parser.add_argument(name, type=lambda value: Path(value).resolve())
     parser.add_argument("--block", type=int, default=0)
     parser.add_argument("--live", action="store_true", help="draw a live ANSI terminal dashboard")
+    parser.add_argument("--new-run", action="store_true", help="append a unique suffix to the output path")
     parser.add_argument("--shared-memory", action="store_true",
                         help="use the same queue on a single node without MPI workers")
     paths = parser.parse_args()
@@ -226,6 +227,9 @@ def main():
     from mpi4py import MPI
     comm = MPI.COMM_WORLD
     rank = comm.Get_rank()
+    if paths.new_run:
+        candidate = paths.output.with_name(f"{paths.output.name}-{time.time_ns()}") if rank == 0 else None
+        paths.output = comm.bcast(candidate, root=0)
     placements = comm.gather((socket.gethostname(), affinity))
     if rank == 0:
         # Each rank reserves one distinct physical-core binding. A one-rank

@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Launch a configured Rust plasma fit from each MPI rank."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import time
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    args = parser.parse_args()
+    config = json.loads(args.config.read_text())
+    rank = int(os.environ["OMPI_COMM_WORLD_LOCAL_RANK"])
+    cpus = config["cpus"]
+    if socket.gethostname() != config["host"] or int(os.environ["OMPI_COMM_WORLD_SIZE"]) != len(cpus):
+        parser.error(f"launch on {config['host']} with mpirun -np {len(cpus)}")
+    os.sched_setaffinity(0, {cpus[rank]})
+    env = dict(os.environ, **config["environment"])
+
+    def path(key):
+        return str(Path(config[key]).expanduser().resolve())
+
+    env["EISCAT_LAUNCH_EPOCH"] = str(time.time())
+    python = path("python")
+    os.execve(python, [python, path("scheduler"), "--live", "--new-run", path("binary"),
+                      path("layout"), path("records"), path("output")], env)
+
+
+if __name__ == "__main__":
+    main()
