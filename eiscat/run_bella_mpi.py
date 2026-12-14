@@ -107,7 +107,7 @@ def run_scheduler(comm, paths, placements, started):
     completed = {}
     remaining = {cadence: sum(key[0] == cadence for key in records) for cadence in CADENCES}
     stage_started = set()
-    local = None
+    local = {}
     failures = []
 
     def finish(rank, result):
@@ -124,7 +124,7 @@ def run_scheduler(comm, paths, placements, started):
             if not pending[child]:
                 enqueue(child)
 
-    with ThreadPoolExecutor(max_workers=1) as executor:
+    with ThreadPoolExecutor(max_workers=len(placements) if comm is None else 1) as executor:
         while ready_heap or active:
             while ready_heap and free:
                 inverse_cadence, _, seconds = heapq.heappop(ready_heap)
@@ -148,22 +148,24 @@ def run_scheduler(comm, paths, placements, started):
                     stage_started.add(cadence)
                 payload = key, records[key], seeds, cores
                 active[rank] = key, occupied
-                if rank == 0:
-                    local = executor.submit(fit_window, paths, payload, affinity)
+                if comm is None or rank == 0:
+                    local[rank] = executor.submit(fit_window, paths, payload, affinity)
                 else:
                     comm.send(payload, dest=rank, tag=WORK)
-            if local is not None and local.done():
-                finish(0, local.result())
-                local = None
-            status = MPI.Status()
-            while comm.Iprobe(source=MPI.ANY_SOURCE, tag=DONE, status=status):
-                rank = status.Get_source()
-                finish(rank, comm.recv(source=rank, tag=DONE))
+            for rank in list(local):
+                if local[rank].done():
+                    finish(rank, local.pop(rank).result())
+            if comm is not None:
+                status = MPI.Status()
+                while comm.Iprobe(source=MPI.ANY_SOURCE, tag=DONE, status=status):
+                    rank = status.Get_source()
+                    finish(rank, comm.recv(source=rank, tag=DONE))
             if active and (not ready_heap or not free):
                 time.sleep(0.001)
     mark("finish_epoch")
-    for rank in range(1, len(placements)):
-        comm.send(None, dest=rank, tag=STOP)
+    if comm is not None:
+        for rank in range(1, len(placements)):
+            comm.send(None, dest=rank, tag=STOP)
     for cadence in CADENCES:
         outcomes = [result for key, result in completed.items() if key[0] == cadence]
         print(f"{cadence}s: {outcomes.count('ok')} fits, "
@@ -177,11 +179,19 @@ def main():
     for name in ("binary", "layout", "records", "output"):
         parser.add_argument(name, type=lambda value: Path(value).resolve())
     parser.add_argument("--block", type=int, default=0)
+    parser.add_argument("--shared-memory", action="store_true",
+                        help="use the same queue on a single node without MPI workers")
     paths = parser.parse_args()
     comm = MPI.COMM_WORLD
     started = time.time()
     rank = comm.Get_rank()
     affinity = os.sched_getaffinity(0)
+    if paths.shared_memory:
+        if comm.Get_size() != 1:
+            raise RuntimeError("launch --shared-memory without mpirun")
+        placements = [(socket.gethostname(), {cpu}) for cpu in sorted(affinity)]
+        run_scheduler(None, paths, placements, started)
+        return
     placements = comm.gather((socket.gethostname(), affinity))
     if rank == 0:
         # Each rank reserves one distinct physical-core binding. A one-rank
