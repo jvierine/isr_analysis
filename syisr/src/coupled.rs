@@ -912,6 +912,20 @@ mod tests {
         (p, n)
     }
     #[test]
+    fn whitening_preserves_unwhitened_prediction_diagnostics() {
+        let (mut problem, seed) = fixture();
+        problem.products[4].value[0] += 0.2;
+        let x = encode(&[seed.clone()]);
+        let fixed = (0..6).map(|i| (i, x[i])).collect::<Vec<_>>();
+        let (residual, _) = problem.evaluate(&x, false).unwrap();
+        let mut whitening = M::identity(residual.len(), residual.len());
+        whitening[(8, 10)] = -0.4;
+        let fit = problem.solve_whitened(&[seed], 3, &fixed, 0.005, false, Some(&whitening)).unwrap();
+        assert!((fit.chi_square - (&whitening * &residual).norm_squared()).abs() < 1e-12);
+        assert_eq!(fit.standardized_residual[4], [residual[8], residual[9]]);
+    }
+
+    #[test]
     fn collisional_single_gate_recovers_one_shared_temperature() {
         let (mut problem, mut truth) = fixture();
         Arc::make_mut(&mut problem.cells[0].theory)

@@ -117,3 +117,19 @@ of the common background mean and its covariance with the raw power.
 The archived background groups contain only zero lag. A nonzero-lag
 noise template would require matched noise-only recordings or a verified
 receiver/correlator response.
+
+### BELLA covariance and gate-width validation
+
+For matched validation runs, set `EISCAT_VALIDATE_HOLDOUT=1` at both
+cadences. This withholds the same recurring 12-second UTC blocks from
+training and scores the fitted lag predictions on those records.
+Set `EISCAT_LAG_COVARIANCE=estimate` for the 9-minute parents, then
+`EISCAT_LAG_COVARIANCE=fit` for the 1-minute fit that reads those parents.
+Leave covariance unset for the diagonal baseline.
+Set `EISCAT_TOPSIDE_GATE_WIDTH_KM=50` to test wider gates at and above
+450 km. The default width in that region is 25 km.
+
+Run `conda run -n base python eiscat/validate_bella_range_response.py bellaVinit.mat response.h5`
+for the offline spatial-response check. Render the HDF5 with the
+`bella_width` Rustplotlib binary in `eiscat/plots`. This check uses a fixed
+ion-line shape and equal lag-group weights.
