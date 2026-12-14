@@ -161,11 +161,11 @@ fn main() -> Result<()> {
         });
         fig.height_mm = 180.;
         fig.raster_dpi = 152.4;
-        let title = Label::new("EISCAT BELLA · 4 December 2026", 160., 8.);
+        let title = Label::new("EISCAT BELLA · 4 December 2026 · Avaruus", 160., 8.);
         fig.labels.push(title);
         fig.labels.push(Label::new(
             format!(
-                "{:.1} s elapsed  ·  Avaruus  ·  {} min integration  ·  {}/{} windows complete",
+                "{:.1} s elapsed  ·  {} min fit  ·  {}/{} windows",
                 now - start,
                 CADENCES[active] / 60,
                 cursor[active],
@@ -207,7 +207,11 @@ fn main() -> Result<()> {
                 Rect::new(x + 116., y, 2.8, 48.),
                 scale,
                 LABELS[field],
-                vec![limits[0], 0.5 * (limits[0] + limits[1]), limits[1]],
+                if field == 0 {
+                    vec![9., 10., 11., 12.]
+                } else {
+                    vec![limits[0], 0.5 * (limits[0] + limits[1]), limits[1]]
+                },
             ));
         }
         let mut axes = Axes::new(
