@@ -208,6 +208,14 @@ pub fn run(args: &[String]) -> Result<()> {
         "Unknown lag covariance mode"
     );
     let validate_holdout = std::env::var("EISCAT_VALIDATE_HOLDOUT").as_deref() == Ok("1");
+    let topside_width = std::env::var("EISCAT_TOPSIDE_GATE_WIDTH_KM")
+        .unwrap_or_else(|_| "25".into())
+        .parse::<f64>()?;
+    ensure!(
+        (25. ..=75.).contains(&topside_width),
+        "Topside gate width must be 25–75 km"
+    );
+    let held_out = |i: usize| validate_holdout && (records[i].3 as usize / 12) % 5 == 2;
     let mut initial = Vec::new();
     let mut covariance_sources = Vec::new();
     for path in ["EISCAT_INITIAL_PROFILE", "EISCAT_INITIAL_PROFILE_RIGHT"]
@@ -326,27 +334,44 @@ pub fn run(args: &[String]) -> Result<()> {
             let mut response_width: f64 = 0.;
             let mut ranges = Vec::new();
             let mut inlier_counts = Vec::new();
+            let half_width = if expected == 28946 && center >= 450 {
+                topside_width * 0.5
+            } else {
+                12.5
+            };
+            let inside = |r: f64, half: f64| {
+                r > 0.
+                    && match center {
+                        80 => (80. ..90.).contains(&altitude(r)),
+                        100 => (90. ..112.5).contains(&altitude(r)),
+                        750 if expected == 28946 => r <= 1338. && altitude(r) >= 750. - half,
+                        _ => (altitude(r) - center as f64).abs() < half,
+                    }
+            };
             for &g in &block_groups {
                 let samples: Vec<_> = (0..count[g] as usize)
                     .filter_map(|j| {
                         let r = (range[g] + j as f64 * step[g]) * unit_km;
-                        (r > 0.
-                            && match center {
-                                80 => (80. ..90.).contains(&altitude(r)),
-                                100 => (90. ..112.5).contains(&altitude(r)),
-                                750 if expected == 28946 => r <= 1338. && altitude(r) >= 737.5,
-                                _ => (altitude(r) - center as f64).abs() < 12.5,
-                            })
-                        .then_some((address[g] as usize + j * stride[g] as usize, r))
+                        inside(r, half_width)
+                            .then_some((address[g] as usize + j * stride[g] as usize, r))
                     })
                     .collect();
                 if samples.is_empty() || accum[g] <= 0. {
                     continue;
                 }
+                let reference: Vec<_> = samples
+                    .iter()
+                    .copied()
+                    .filter(|&(_, r)| inside(r, 12.5))
+                    .collect();
                 let mut values: Vec<_> = records
                     .iter()
                     .enumerate()
                     .filter_map(|(i, (record, tx, _, _))| {
+                        let samples = if held_out(i) { &reference } else { &samples };
+                        if samples.is_empty() {
+                            return None;
+                        }
                         let factor = if calibrated {
                             if cal[g] < 0. || !inverse_ap[g].is_finite() || inverse_ap[g] <= 0. {
                                 return None;
@@ -381,7 +406,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 let mut validation = Vec::new();
                 if validate_holdout {
                     values.retain(|&(record, value)| {
-                        if (records[record].3 as usize / 12) % 5 == 2 {
+                        if held_out(record) {
                             validation.push(value);
                             false
                         } else {
@@ -627,7 +652,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 equal_temperatures,
                 whitening.as_ref(),
             )?;
-            let mut holdout_score = [0.; 2];
+            let mut holdout_score = [0.; 3];
             if validate_holdout {
                 for (lag, values) in validation_records.iter().enumerate() {
                     for v in values {
@@ -640,6 +665,8 @@ pub fn run(args: &[String]) -> Result<()> {
                             holdout_score[0] +=
                                 ((value / scale - fit.predicted[lag][component]) / sigma).powi(2);
                             holdout_score[1] += 1.;
+                            holdout_score[2] +=
+                                (value - scale * fit.predicted[lag][component]).powi(2);
                         }
                     }
                 }
@@ -727,6 +754,9 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     ensure!(!diagnostics.is_empty(), "No fit gates");
     let out = File::create_excl(&args[1])?;
+    out.new_attr::<f64>()
+        .create("topside_altitude_gate_width_km")?
+        .write_scalar(&topside_width)?;
     out.new_attr::<u8>()
         .create("includes_bella_decoded_zero_lag")?
         .write_scalar(&u8::from(include_decoded_zero))?;
@@ -908,7 +938,7 @@ pub fn run(args: &[String]) -> Result<()> {
         if validate_holdout {
             g.new_dataset_builder()
                 .with_data(&holdout_score)
-                .create("holdout_standardized_sse_and_count")?;
+                .create("holdout_standardized_sse_count_and_native_sse")?;
         }
         g.new_dataset_builder()
             .with_data::<_, f64, _>(&covariance)
