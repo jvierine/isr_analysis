@@ -371,25 +371,15 @@ fn main() -> Result<()> {
             if ymax <= 0. {
                 continue;
             }
-            let last = i == 1 || max_tx <= 0.;
-            let mut axes = Axes::new(
-                [0., xmax],
-                [0., ymax],
-                if last { "UTC hour" } else { "" },
-                label,
-            );
-            if last {
-                axes.xticks = ticks.clone();
-            } else {
-                axes.xticks.clear();
-            }
+            let mut axes = Axes::new([0., xmax], [0., ymax], "UTC hour", label);
+            axes.xticks = ticks.clone();
             axes.yticks = vec![0., ymax];
-            let (y, height) = if max_tx > 0. {
-                (149. + 12. * i as f64, 9.)
+            let (x, width) = if max_tx > 0. {
+                (20. + 146. * i as f64, 124.)
             } else {
-                (153., 14.)
+                (20., 270.)
             };
-            let mut panel = Panel::new(Rect::new(20., y, 270., height), axes);
+            let mut panel = Panel::new(Rect::new(x, 153., width, 14.), axes);
             let mut points = Vec::new();
             for (m, &value) in values.iter().chain(std::iter::once(&f64::NAN)).enumerate() {
                 if value.is_finite() {
