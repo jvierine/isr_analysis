@@ -28,6 +28,7 @@ struct ResultWindow {
     width: usize,
     values: Vec<[f64; 4]>,
     system_temperature: f64,
+    transmit_power_kw: f64,
 }
 
 fn windows(root: &Path, cadence: usize) -> Result<Vec<ResultWindow>> {
@@ -58,7 +59,17 @@ fn windows(root: &Path, cadence: usize) -> Result<Vec<ResultWindow>> {
                 }
             }
         }
+        let transmit_power_kw = if h
+            .attr_names()?
+            .iter()
+            .any(|name| name == "median_transmit_power_w")
+        {
+            h.attr("median_transmit_power_w")?.read_scalar::<f64>()? / 1000.
+        } else {
+            f64::NAN
+        };
         windows.push(ResultWindow {
+            transmit_power_kw,
             finished: entry
                 .metadata()?
                 .modified()?
@@ -163,6 +174,13 @@ fn main() -> Result<()> {
     let time: Vec<_> = (0..=minutes).map(|m| m as f64 / 60.).collect();
     let mut grid = vec![[f64::NAN; 4]; minutes * (HEIGHTS.len() - 1)];
     let mut tsys = vec![f64::NAN; minutes];
+    let mut tx = vec![f64::NAN; minutes];
+    let peak_tx = stages
+        .iter()
+        .flatten()
+        .map(|w| w.transmit_power_kw)
+        .fold(0_f64, f64::max);
+    let max_tx = (peak_tx / 100.).ceil() * 100.;
     let mut resolution = vec![0; minutes];
     let mut cursor = [0; 3];
     for frame in 0..nframes {
@@ -174,6 +192,7 @@ fn main() -> Result<()> {
                         continue;
                     }
                     tsys[min] = window.system_temperature;
+                    tx[min] = window.transmit_power_kw;
                     resolution[min] = stage + 1;
                     for (row, value) in window.values.iter().enumerate() {
                         grid[row * minutes + min] = *value;
@@ -188,6 +207,7 @@ fn main() -> Result<()> {
         if frame + 1 == nframes {
             for (min, _) in resolution.iter().enumerate().filter(|(_, &s)| s != 3) {
                 tsys[min] = f64::NAN;
+                tx[min] = f64::NAN;
                 for row in grid.chunks_exact_mut(minutes) {
                     row[min] = [f64::NAN; 4];
                 }
@@ -343,27 +363,43 @@ fn main() -> Result<()> {
                 },
             ));
         }
-        let mut axes = Axes::new(
-            [0., xmax],
-            [0., 1000.],
-            "UTC hour",
-            r"$T_{\mathrm{sys}}$ (K)",
-        );
-        axes.xticks = ticks.clone();
-        axes.yticks = vec![0., 500., 1000.];
-        let mut panel = Panel::new(Rect::new(20., 153., 270., 14.), axes);
-        let mut points = Vec::new();
-        for (i, &v) in tsys.iter().chain(std::iter::once(&f64::NAN)).enumerate() {
-            if v.is_finite() {
-                points.extend([[time[i], v], [time[i + 1], v]]);
-            } else if !points.is_empty() {
-                panel.push(Layer::Line(Line::new(
-                    std::mem::take(&mut points),
-                    "#087a83",
-                )));
+        let diagnostics = [
+            (&tsys, 1000., r"$T_{\mathrm{sys}}$ (K)", "#087a83"),
+            (&tx, max_tx, "TX (kW)", "#a54d24"),
+        ];
+        for (i, (values, ymax, label, color)) in diagnostics.into_iter().enumerate() {
+            if ymax <= 0. {
+                continue;
             }
+            let last = i == 1 || max_tx <= 0.;
+            let mut axes = Axes::new(
+                [0., xmax],
+                [0., ymax],
+                if last { "UTC hour" } else { "" },
+                label,
+            );
+            if last {
+                axes.xticks = ticks.clone();
+            } else {
+                axes.xticks.clear();
+            }
+            axes.yticks = vec![0., ymax];
+            let (y, height) = if max_tx > 0. {
+                (149. + 12. * i as f64, 9.)
+            } else {
+                (153., 14.)
+            };
+            let mut panel = Panel::new(Rect::new(20., y, 270., height), axes);
+            let mut points = Vec::new();
+            for (m, &value) in values.iter().chain(std::iter::once(&f64::NAN)).enumerate() {
+                if value.is_finite() {
+                    points.extend([[time[m], value], [time[m + 1], value]]);
+                } else if !points.is_empty() {
+                    panel.push(Layer::Line(Line::new(std::mem::take(&mut points), color)));
+                }
+            }
+            fig.panels.push(panel);
         }
-        fig.panels.push(panel);
         fig.save(output.join(format!("{frame:06}.png")))?;
     }
     Ok(())

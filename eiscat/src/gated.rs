@@ -792,6 +792,19 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     ensure!(!diagnostics.is_empty(), "No fit gates");
     let out = File::create_excl(&args[1])?;
+    let mut tx_power: Vec<_> = records
+        .iter()
+        .map(|record| record.1)
+        .filter(|power| power.is_finite() && *power > 0.)
+        .collect();
+    if !tx_power.is_empty() {
+        tx_power.sort_by(f64::total_cmp);
+        let median = 0.5 * (tx_power[(tx_power.len() - 1) / 2] + tx_power[tx_power.len() / 2]);
+        out.new_attr::<f64>()
+            .create("median_transmit_power_w")?
+            .write_scalar(&median)?;
+    }
+
     out.new_attr::<f64>()
         .create("topside_altitude_gate_width_km")?
         .write_scalar(&topside_width)?;
