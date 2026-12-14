@@ -36,7 +36,7 @@ pub struct Theory {
     near_perpendicular: Option<(f64, f64)>,
     ion_neutral_collision_s: f64,
     /// Magnetized electron response table; shared between Theory copies.
-    eg: std::sync::Arc<Vec<Vec<C>>>,
+    eg: std::sync::Arc<Vec<std::sync::OnceLock<Vec<C>>>>,
     temps: Vec<f64>,
     cache_step_hz: f64,
     cache_half: usize,
@@ -220,6 +220,20 @@ impl Theory {
         df: f64,
         model: Option<crate::sanya::config::Brownian>,
     ) -> Result<Self> {
+        Self::with_cache(b, alpha, k, df, model, false)
+    }
+    /// Build the exact same interpolation rows when the fit first uses them.
+    pub fn with_lazy_maxwellian(b: f64, alpha: f64, k: f64, df: f64) -> Result<Self> {
+        Self::with_cache(b, alpha, k, df, None, true)
+    }
+    fn with_cache(
+        b: f64,
+        alpha: f64,
+        k: f64,
+        df: f64,
+        model: Option<crate::sanya::config::Brownian>,
+        lazy: bool,
+    ) -> Result<Self> {
         ensure!(
             b.is_finite()
                 && b > 0.
@@ -269,36 +283,9 @@ impl Theory {
             .collect();
         let cache_step_hz = if alpha < 15. { 100. } else { 500. };
         let cache_half = (60000_f64 / cache_step_hz) as usize;
-        let eg = temps
-            .par_iter()
-            .map(|&t| {
-                let v = (KB * t / ME).sqrt();
-                let gyro = E * b * 1e-9 / ME;
-                let a = 2_f64.sqrt() * k * alpha.to_radians().sin() * v;
-                let bb = (k * alpha.to_radians().cos() * v / gyro).powi(2);
-                let weights: Vec<_> = (-40_i32..=40)
-                    .map(|n| (n, scaled_i(n.unsigned_abs() as usize, bb)))
-                    .collect();
-                (-(cache_half as i32)..=cache_half as i32)
-                    .map(|j| {
-                        weights
-                            .iter()
-                            .filter(|(_, w)| *w > 1e-20)
-                            .map(|(n, w)| {
-                                w * PI.sqrt() / a
-                                    * C::new(
-                                        (2. * PI * j as f64 * cache_step_hz - *n as f64 * gyro) / a,
-                                        0.,
-                                    )
-                                    .w()
-                            })
-                            .sum()
-                    })
-                    .collect()
-            })
-            .collect();
+        let eg = (0..temps.len()).map(|_| std::sync::OnceLock::new()).collect();
         let n = (50000. / df).round() as i32;
-        Ok(Self {
+        let theory = Self {
             f: (-n..=n).map(|j| j as f64 * df).collect(),
             k,
             b: b * 1e-9,
@@ -314,6 +301,32 @@ impl Theory {
             temps,
             cache_step_hz,
             cache_half,
+        };
+        if !lazy {
+            (0..theory.temps.len()).into_par_iter().for_each(|row| {
+                theory.electron_cache_row(row);
+            });
+        }
+        Ok(theory)
+    }
+
+    fn electron_cache_row(&self, row: usize) -> &[C] {
+        self.eg[row].get_or_init(|| {
+            let v = (KB * self.temps[row] / ME).sqrt();
+            let gyro = E * self.b;
+            let a = 2_f64.sqrt() * self.k * self.alpha.to_radians().sin() * v;
+            let bb = (self.k * self.alpha.to_radians().cos() * v / gyro).powi(2);
+            let weights: Vec<_> = (-40_i32..=40)
+                .map(|n| (n, scaled_i(n.unsigned_abs() as usize, bb)))
+                .filter(|(_, w)| *w > 1e-20)
+                .collect();
+            (-(self.cache_half as i32)..=self.cache_half as i32).map(|j| {
+                weights.iter().map(|(n,w)| {
+                    w * PI.sqrt() / a * C::new(
+                        (2. * PI * j as f64 * self.cache_step_hz - *n as f64 * gyro) / a, 0.
+                    ).w()
+                }).sum()
+            }).collect()
         })
     }
     /// Apply a number-conserving BGK ion response on the Maxwellian branch.
@@ -336,7 +349,10 @@ impl Theory {
             .clamp(0., (2 * self.cache_half) as f64 - 1e-6);
         let i = qf.floor() as usize;
         let v = qf - i as f64;
-        let at = |j: usize| self.eg[j][i] * (1. - v) + self.eg[j][i + 1] * v;
+        let at = |j: usize| {
+            let row = self.electron_cache_row(j);
+            row[i] * (1. - v) + row[i + 1] * v
+        };
         at(j) * (1. - u) + at(j + 1) * u
     }
     pub fn spectrum(
@@ -716,14 +732,18 @@ impl Theory {
             .clamp(0., (2 * self.cache_half) as f64 - 1e-6);
         let i = qf.floor() as usize;
         let v = qf - i as f64;
-        let at = |j: usize| self.eg[j][i] * (1. - v) + self.eg[j][i + 1] * v;
+        let at = |j: usize| {
+            let row = self.electron_cache_row(j);
+            row[i] * (1. - v) + row[i + 1] * v
+        };
         let g = at(j) * (1. - u) + at(j + 1) * u;
         let mut gt = at(j + 1) - at(j);
         if u < 1e-9 && j > 0 {
             gt = (gt + at(j) - at(j - 1)) * 0.5;
         }
         gt *= 200. / (20000_f64 / 150.).ln();
-        let row = |i: usize| self.eg[j][i] * (1. - u) + self.eg[j + 1][i] * u;
+        let (lower, upper) = (self.electron_cache_row(j), self.electron_cache_row(j + 1));
+        let row = |i: usize| lower[i] * (1. - u) + upper[i] * u;
         let mut gf = row(i + 1) - row(i);
         if v < 1e-9 && i > 0 {
             gf = (gf + row(i) - row(i - 1)) * 0.5;

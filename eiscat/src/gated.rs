@@ -414,13 +414,12 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         let slant = ranges.iter().sum::<f64>() / ranges.len() as f64;
         let field = tromso_field(slant, azimuth, elevation)?;
-        let mut theory = Theory::with_model(
-            field.0,
-            field.1,
-            4. * std::f64::consts::PI * radar / 299792458.,
-            500.,
-            None,
-        )?;
+        let k = 4. * std::f64::consts::PI * radar / 299792458.;
+        let mut theory = if std::env::var_os("EISCAT_EAGER_ELECTRON_CACHE").is_some() {
+            Theory::with_model(field.0, field.1, k, 500., None)?
+        } else {
+            Theory::with_lazy_maxwellian(field.0, field.1, k, 500.)?
+        };
         theory.f = fit_frequency.clone();
         let mut neutral_temperature = 1000.;
         let mut collision_rate = 0.;
