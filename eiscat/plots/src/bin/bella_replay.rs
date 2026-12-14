@@ -177,7 +177,7 @@ fn main() -> Result<()> {
         let active = stage_times.iter().rposition(|&t| t <= now).unwrap_or(0);
         let mut fig = Figure::new(IntendedUse::Custom {
             width_mm: 320.,
-            font_pt: 14.,
+            font_pt: 12.,
         });
         fig.height_mm = 180.;
         fig.raster_dpi = dpi;
@@ -195,7 +195,7 @@ fn main() -> Result<()> {
             17.,
         ));
         for field in 0..4 {
-            let x = if field % 2 == 0 { 25. } else { 173. };
+            let x = if field % 2 == 0 { 20. } else { 178. };
             let y = if field < 2 { 24. } else { 80. };
             let mut axes = Axes::new(
                 [0., xmax],
@@ -241,7 +241,7 @@ fn main() -> Result<()> {
             r"$T_{\mathrm{sys}}$ (K)",
         );
         axes.xticks = ticks.clone();
-        let mut panel = Panel::new(Rect::new(25., 143., 260., 22.), axes);
+        let mut panel = Panel::new(Rect::new(20., 143., 270., 22.), axes);
         let mut points = Vec::new();
         for (i, &v) in tsys.iter().chain(std::iter::once(&f64::NAN)).enumerate() {
             if v.is_finite() {
