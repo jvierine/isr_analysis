@@ -99,6 +99,7 @@ fn main() -> Result<()> {
     };
     let workers = render_setting("BELLA_REPLAY_SHARDS", 1)?;
     let worker = render_setting("BELLA_REPLAY_SHARD", 0)?;
+    let demo = std::env::var("BELLA_REPLAY_DEMO").as_deref() == Ok("1");
     ensure!(
         worker < workers,
         "Replay shard must be less than shard count"
@@ -174,7 +175,15 @@ fn main() -> Result<()> {
         });
         fig.height_mm = 180.;
         fig.raster_dpi = dpi;
-        let title = Label::new("BELLA · 4 Dec 2026 · Avaruus", 160., 7.);
+        let title = Label::new(
+            if demo {
+                "BELLA · Avaruus · 128 cores"
+            } else {
+                "BELLA · 4 Dec 2026 · Avaruus"
+            },
+            160.,
+            7.,
+        );
         fig.labels.push(title);
         fig.labels.push(Label::new(
             format!(
@@ -187,22 +196,35 @@ fn main() -> Result<()> {
             160.,
             14.,
         ));
-        for field in 0..4 {
-            let x = if field % 2 == 0 { 20. } else { 170. };
-            let y = if field < 2 { 20. } else { 82. };
+        let fields: &[usize] = if demo { &[0, 3] } else { &[0, 1, 2, 3] };
+        for &field in fields {
+            let (x, y, width, height) = if demo {
+                (20., if field == 0 { 21. } else { 96. }, 270., 67.)
+            } else {
+                (
+                    if field % 2 == 0 { 20. } else { 170. },
+                    if field < 2 { 20. } else { 82. },
+                    120.,
+                    56.,
+                )
+            };
             let mut axes = Axes::new(
                 [0., xmax],
                 [80., 763.5],
-                "",
-                if field % 2 == 0 { "Altitude (km)" } else { "" },
+                if demo && field == 3 { "UTC hour" } else { "" },
+                if demo || field % 2 == 0 {
+                    "Altitude (km)"
+                } else {
+                    ""
+                },
             );
             axes.xticks = if field < 2 { vec![] } else { ticks.clone() };
-            axes.yticks = if field % 2 == 0 {
+            axes.yticks = if demo || field % 2 == 0 {
                 vec![80., 250., 500., 750.]
             } else {
                 vec![]
             };
-            let mut panel = Panel::new(Rect::new(x, y, 120., 56.), axes);
+            let mut panel = Panel::new(Rect::new(x, y, width, height), axes);
             let limits = LIMITS[field];
             let scale = fig.scale(Scale::new(
                 limits,
@@ -221,7 +243,7 @@ fn main() -> Result<()> {
             )?;
             fig.panels.push(panel);
             fig.colorbars.push(Colorbar::new(
-                Rect::new(x + 124., y, 2.8, 56.),
+                Rect::new(x + width + 4., y, 2.8, height),
                 scale,
                 LABELS[field],
                 if field == 0 {
@@ -230,6 +252,10 @@ fn main() -> Result<()> {
                     vec![limits[0], 0.5 * (limits[0] + limits[1]), limits[1]]
                 },
             ));
+        }
+        if demo {
+            fig.save(output.join(format!("{frame:06}.png")))?;
+            continue;
         }
         let mut axes = Axes::new(
             [0., xmax],
