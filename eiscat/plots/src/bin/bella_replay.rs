@@ -118,7 +118,7 @@ fn main() -> Result<()> {
         for line in fs::read_to_string(core_log)?.lines() {
             let values = line
                 .split_whitespace()
-                .map(str::parse::<f64>())
+                .map(str::parse::<f64>)
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             ensure!(
                 values.len() == 129,
