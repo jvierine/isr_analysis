@@ -100,6 +100,7 @@ fn main() -> Result<()> {
     let workers = render_setting("BELLA_REPLAY_SHARDS", 1)?;
     let worker = render_setting("BELLA_REPLAY_SHARD", 0)?;
     let demo = std::env::var("BELLA_REPLAY_DEMO").as_deref() == Ok("1");
+    let terminal = std::env::var("BELLA_REPLAY_TERMINAL").as_deref() == Ok("1");
     let header_x = render_setting("BELLA_REPLAY_HEADER_X_MM", 160)? as f64;
     ensure!(
         worker < workers,
@@ -221,6 +222,30 @@ fn main() -> Result<()> {
             header_x,
             if demo { 21. } else { 14. },
         ));
+        if terminal {
+            fig.labels.push(Label::new(
+                r"\texttt{j@avaruus | BELLA adaptive fit}",
+                243.,
+                4.,
+            ));
+            for (stage, cadence) in CADENCES.iter().enumerate() {
+                let total = stages[stage].len();
+                let completed = cursor[stage];
+                let filled = 16 * completed / total.max(1);
+                let progress = format!("{}{}", "=".repeat(filled), "-".repeat(16 - filled));
+                fig.labels.push(Label::new(
+                    format!(
+                        r"\texttt{{{:>2}m [{}] {:>4}/{:<4}}}",
+                        cadence / 60,
+                        progress,
+                        completed,
+                        total
+                    ),
+                    243.,
+                    9. + 5. * stage as f64,
+                ));
+            }
+        }
         let sample = core_load.partition_point(|(epoch, _)| *epoch <= now);
         if let Some((_, load)) = sample.checked_sub(1).and_then(|i| core_load.get(i)) {
             let busy = load.iter().filter(|&&v| v >= 0.5).count();
