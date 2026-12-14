@@ -114,7 +114,7 @@ fn main() -> Result<()> {
     let finish = epoch("finish_epoch")?;
     let mut core_load = Vec::new();
     let core_log = root.join("core-load.log");
-    if demo && core_log.is_file() {
+    if demo && std::env::var("BELLA_REPLAY_CORE_GRID").as_deref() != Ok("0") && core_log.is_file() {
         for line in fs::read_to_string(core_log)?.lines() {
             let values = line
                 .split_whitespace()
@@ -155,7 +155,8 @@ fn main() -> Result<()> {
     let ticks = (0..=(xmax / tick_step) as usize)
         .map(|i| i as f64 * tick_step)
         .collect::<Vec<_>>();
-    let steps_per_s = 2.;
+    let steps_per_s = render_setting("BELLA_REPLAY_FPS", 2)? as f64;
+    ensure!(steps_per_s > 0., "Replay frame rate must be positive");
     let nframes = ((finish - start) * steps_per_s).ceil() as usize + 1;
     let time: Vec<_> = (0..=minutes).map(|m| m as f64 / 60.).collect();
     let mut grid = vec![[f64::NAN; 4]; minutes * (HEIGHTS.len() - 1)];
