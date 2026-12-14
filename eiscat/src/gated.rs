@@ -390,9 +390,9 @@ pub fn run(args: &[String]) -> Result<()> {
                 value: [mean.re, mean.im],
                 sigma,
             });
-            retained_records.push(values);
             lags.push(lag[g]);
             inlier_counts.push(values.len() as u64);
+            retained_records.push(values);
             ranges.extend(samples.iter().map(|&(_, r)| r));
             response_width = response_width.max(width[g] * unit_km);
         }
@@ -651,7 +651,7 @@ pub fn run(args: &[String]) -> Result<()> {
     {
         let g = gates.create_group(&center.to_string())?;
         g.new_dataset_builder()
-            .with_data(&covariance)
+            .with_data::<_, f64, _>(&covariance)
             .create("record_hac_covariance_power_or_ne_ti_te_v")?;
         g.new_dataset_builder()
             .with_data(&(0..4).map(|i| covariance[i][i].sqrt()).collect::<Vec<_>>())
