@@ -22,8 +22,8 @@ if [[ ! $cadence =~ ^[1-9][0-9]*$ ]] || ((86400 % cadence)); then
 fi
 if [[ -n ${EISCAT_INITIAL_PROFILE_DIR:-} ]] &&
     { [[ ! $seed_cadence =~ ^[1-9][0-9]*$ ]] ||
-      ((86400 % seed_cadence || seed_cadence % cadence)); }; then
-    echo "Initial profile window must divide a UTC day and be a multiple of the fit window" >&2
+      ((86400 % seed_cadence || seed_cadence < cadence)); }; then
+    echo "Initial profile window must divide a UTC day and be at least as long as the fit window" >&2
     exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -56,13 +56,23 @@ fit_window() (
     [[ ! -e $target ]] || exit 0
     records=()
     while IFS= read -r -d '' file; do records+=("$file"); done <"$list"
-    unset EISCAT_INITIAL_PROFILE
+    unset EISCAT_INITIAL_PROFILE EISCAT_INITIAL_PROFILE_RIGHT
     if [[ -n ${EISCAT_INITIAL_PROFILE_DIR:-} ]]; then
-        seed_tag=$(printf '%06d' "$(hhmmss "$((s / seed_cadence * seed_cadence))")")
-        seed_path="$EISCAT_INITIAL_PROFILE_DIR/$seed_tag.h5"
-        if [[ -f $seed_path ]]; then
-            export EISCAT_INITIAL_PROFILE="$seed_path"
+        left=$(( (s + cadence / 2) / seed_cadence * seed_cadence ))
+        if ((s + cadence / 2 < left + seed_cadence / 2)); then
+            left=$((left - seed_cadence))
         fi
+        for start in "$left" "$((left + seed_cadence))"; do
+            ((start >= 0 && start < 86400)) || continue
+            seed_tag=$(printf '%06d' "$(hhmmss "$start")")
+            seed_path="$EISCAT_INITIAL_PROFILE_DIR/$seed_tag.h5"
+            [[ -f $seed_path ]] || continue
+            if [[ -z ${EISCAT_INITIAL_PROFILE:-} ]]; then
+                export EISCAT_INITIAL_PROFILE="$seed_path"
+            else
+                export EISCAT_INITIAL_PROFILE_RIGHT="$seed_path"
+            fi
+        done
     fi
     if RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-2} "$here/target/release/eiscat-analysis" \
         fit-gates "$layout" "$scratch/$tag.h5" "$block" "$(hhmmss "$s")" \

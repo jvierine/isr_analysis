@@ -192,6 +192,26 @@ impl Problem {
         ensure!(integral > 0. && integral.is_finite(), "bad spectral mass");
         Ok(s.into_iter().map(|v| v * n.power_adu2 / integral).collect())
     }
+    /// Linearized response of the four physical single-gate outputs to a
+    /// change in each standardized observed lag component.
+    pub fn single_gate_influence(&self, fit: &Fit, tied: bool) -> Result<Option<Vec<[f64; 4]>>> {
+        ensure!(self.knot_count == 1 && fit.nodes.len() == 1, "Expected one fitted gate");
+        let Some(c) = &fit.transformed_covariance else { return Ok(None) };
+        let c = M::from_column_slice(6, 6, c);
+        let (_, mut j) = self.evaluate(&encode(&fit.nodes), true)?;
+        if tied {
+            for row in 0..j.nrows() {
+                j[(row, 1)] += j[(row, 2)];
+                j[(row, 2)] = 0.;
+            }
+        }
+        let n = &fit.nodes[0];
+        let units = [n.power_adu2, n.ti_k, n.te_k, 1000.];
+        Ok(Some((0..2 * self.products.len()).map(|r| {
+            std::array::from_fn(|p| units[p] * (0..6).map(|k| c[(p, k)] * j[(r, k)]).sum::<f64>())
+        }).collect()))
+    }
+
     pub fn evaluate(&self, x: &V<f64>, derivatives: bool) -> Result<(V<f64>, M<f64>)> {
         let (r, j) = self.evaluate_backend(
             x,

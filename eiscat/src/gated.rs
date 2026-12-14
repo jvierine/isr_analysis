@@ -129,9 +129,10 @@ pub fn run(args: &[String]) -> Result<()> {
         if calibrated && (!tx_w.is_finite() || tx_w <= 0. || p[20] <= 0.) {
             continue;
         }
-        records.push((data, tx_w, p[20]));
+        records.push((data, tx_w, p[20], *timestamps.last().unwrap()));
     }
     ensure!(records.len() >= 4, "Need at least four transmitted records");
+    records.sort_by(|a, b| a.3.total_cmp(&b.3));
     let (azimuth, elevation) = geometry.unwrap();
     let equal_below = std::env::var("EISCAT_EQUAL_TEMPERATURE_BELOW_KM")
         .unwrap_or_else(|_| "0".into())
@@ -181,8 +182,11 @@ pub fn run(args: &[String]) -> Result<()> {
         !low_vhf || iri.is_some(),
         "Low-altitude BELLA fits require IRI ion composition"
     );
-    let mut initial = std::collections::BTreeMap::new();
-    if let Some(path) = std::env::var_os("EISCAT_INITIAL_PROFILE") {
+    let mut initial = Vec::new();
+    for path in ["EISCAT_INITIAL_PROFILE", "EISCAT_INITIAL_PROFILE_RIGHT"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+    {
         let profile = File::open(path)?;
         ensure!(
             profile.dataset("utc_ymd")?.read_raw::<f64>()? == *date.as_ref().unwrap()
@@ -197,13 +201,62 @@ pub fn run(args: &[String]) -> Result<()> {
         let ti = read("ion_temperature_k")?;
         let te = read("electron_temperature_k")?;
         let velocity = read("spectral_velocity_m_s")?;
-        for (i, height) in heights.into_iter().enumerate() {
-            let values = [ti[i], te[i], velocity[i]];
-            if values.iter().all(|x| x.is_finite()) && ti[i] > 0. && te[i] > 0. {
-                initial.insert(height as i32, values);
-            }
-        }
+        let power = read(if calibrated {
+            "electron_density_m3"
+        } else {
+            "uncalibrated_amplitude"
+        })?;
+        let t = read("record_utc_seconds_of_day")?;
+        let values = heights
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, height)| {
+                let value = [power[i], ti[i], te[i], velocity[i]];
+                (value.iter().all(|x| x.is_finite()) && power[i] > 0. && ti[i] > 0. && te[i] > 0.)
+                    .then_some((height as i32, value))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let midpoint = (t
+            .iter()
+            .copied()
+            .reduce(f64::min)
+            .context("Empty seed time axis")?
+            + t.iter().copied().reduce(f64::max).unwrap())
+            * 0.5;
+        initial.push((midpoint, values));
     }
+    let calibration_groups = block_groups
+        .iter()
+        .copied()
+        .filter_map(|g| {
+            let c = *cal.get(g)?;
+            (c >= 0. && bac[c as usize] >= 0.).then_some(c as usize)
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut tsys = Vec::new();
+    let calibration: Vec<_> = records
+        .iter()
+        .map(|(record, _, temperature, _)| {
+            let mut factors = vec![f64::NAN; address.len()];
+            let mut temperatures = Vec::new();
+            for &c in &calibration_groups {
+                let sky = group_mean(record, bac[c] as usize);
+                let delta = group_mean(record, c) - sky;
+                if delta > 0. && delta.is_finite() {
+                    factors[c] = temperature / delta;
+                    let system = sky * factors[c];
+                    if system.is_finite() && system > 0. {
+                        temperatures.push(system);
+                    }
+                }
+            }
+            if !temperatures.is_empty() {
+                temperatures.sort_by(f64::total_cmp);
+                tsys.push(temperatures[temperatures.len() / 2]);
+            }
+            factors
+        })
+        .collect();
     // Keep native range geometry separate from altitude.
     let mut rows = Vec::new();
     let mut diagnostics = Vec::new();
@@ -232,6 +285,7 @@ pub fn run(args: &[String]) -> Result<()> {
         frequency_nodes.push((nf - 2, 1., frequency[nf - 1]));
         let fit_frequency: Vec<_> = frequency_nodes.iter().map(|node| node.2).collect();
         let mut products = Vec::new();
+        let mut retained_records = Vec::new();
         let mut terms = Vec::new();
         let mut lags = Vec::new();
         let mut response_width: f64 = 0.;
@@ -256,52 +310,49 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             let mut values: Vec<_> = records
                 .iter()
-                .filter_map(|(record, tx, cal_temp)| {
+                .enumerate()
+                .filter_map(|(i, (record, tx, _, _))| {
                     let factor = if calibrated {
                         if cal[g] < 0. || !inverse_ap[g].is_finite() || inverse_ap[g] <= 0. {
                             return None;
                         }
-                        let cg = cal[g] as usize;
-                        if bac[cg] < 0. {
-                            return None;
-                        }
-                        let bg = bac[cg] as usize;
-                        let delta = group_mean(record, cg) - group_mean(record, bg);
-                        if !delta.is_finite() || delta <= 0. {
+                        let ratio = calibration[i][cal[g] as usize];
+                        if !ratio.is_finite() {
                             return None;
                         }
                         let dt_s = unit_km * 2000. / 299792458.;
-                        cal_temp / delta * 1e6 / (radar_base * tx * dt_s * inverse_ap[g])
+                        ratio * 1e6 / (radar_base * tx * dt_s * inverse_ap[g])
                     } else {
                         1.
                     };
-                    Some(
+                    Some((
+                        i,
                         samples
                             .iter()
                             .map(|&(a, r)| record[a] * (factor * r * r / accum[g]))
                             .sum::<C>()
                             / samples.len() as f64,
-                    )
+                    ))
                 })
                 .collect();
             // The VHF receiver's archived quadrature has the opposite sign.
             // Apply the instrument convention before comparing to the response.
             if expected == 28946 {
-                for v in &mut values {
+                for (_, v) in &mut values {
                     *v = v.conj();
                 }
             }
-            values.retain(|v| v.re.is_finite() && v.im.is_finite());
+            values.retain(|(_, v)| v.re.is_finite() && v.im.is_finite());
             reject_transients(&mut values);
             if values.len() < 4 {
                 continue;
             }
             let n = values.len() as f64;
-            let mean = values.iter().sum::<C>() / n;
+            let mean = values.iter().map(|(_, v)| v).sum::<C>() / n;
             let se = |imag| {
                 (values
                     .iter()
-                    .map(|v| {
+                    .map(|(_, v)| {
                         let d = *v - mean;
                         if imag {
                             d.im * d.im
@@ -339,6 +390,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 value: [mean.re, mean.im],
                 sigma,
             });
+            retained_records.push(values);
             lags.push(lag[g]);
             inlier_counts.push(values.len() as u64);
             ranges.extend(samples.iter().map(|&(_, r)| r));
@@ -419,14 +471,28 @@ pub fn run(args: &[String]) -> Result<()> {
                 terms,
             }],
         };
-        let [ti_k, te_k, velocity_m_s] = initial.get(&center).copied().unwrap_or(if center < 150 {
-            [neutral_temperature, neutral_temperature, 0.]
+        let mut candidates = initial
+            .iter()
+            .filter_map(|(t, gates)| gates.get(&center).map(|v| (*t, *v)));
+        let [power, ti_k, te_k, velocity_m_s] = if let Some((left, a)) = candidates.next() {
+            if let Some((right, b)) = candidates.next().filter(|(right, _)| *right > left) {
+                let w = ((mid_utc - left) / (right - left)).clamp(0., 1.);
+                std::array::from_fn(|i| a[i] + w * (b[i] - a[i]))
+            } else {
+                a
+            }
+        } else if center < 150 {
+            [f64::NAN, neutral_temperature, neutral_temperature, 0.]
         } else {
-            [1000., 1500., 0.]
-        });
+            [f64::NAN, 1000., 1500., 0.]
+        };
         let equal_temperatures = (center as f64) < equal_below;
         let seed = Node {
-            power_adu2: 1.,
+            power_adu2: if power.is_finite() {
+                (power / if calibrated { 1e11 } else { scale }).clamp((-24_f64).exp(), 24_f64.exp())
+            } else {
+                1.
+            },
             ti_k,
             te_k,
             velocity_m_s,
@@ -445,6 +511,43 @@ pub fn run(args: &[String]) -> Result<()> {
             equal_temperatures,
         )?;
         let p = &fit.nodes[0];
+        let mut covariance = [[f64::NAN; 4]; 4];
+        if let Some(influence) = problem.single_gate_influence(&fit, equal_temperatures)? {
+            let mut scores = vec![[0.; 4]; records.len()];
+            for (lag, values) in retained_records.iter().enumerate() {
+                let product = &problem.products[lag];
+                let correction = (values.len() as f64 * (values.len() - 1) as f64).sqrt();
+                for &(record, value) in values {
+                    let re =
+                        (value.re / scale - product.value[0]) / (product.sigma[0] * correction);
+                    let im =
+                        (value.im / scale - product.value[1]) / (product.sigma[1] * correction);
+                    for k in 0..4 {
+                        scores[record][k] +=
+                            re * influence[2 * lag][k] + im * influence[2 * lag + 1][k];
+                    }
+                }
+            }
+            let units = [if calibrated { 1e11 } else { scale }, 1., 1., 1.];
+            covariance = std::array::from_fn(|i| {
+                std::array::from_fn(|j| {
+                    if fit.conditional_standard_error[i].is_none()
+                        || fit.conditional_standard_error[j].is_none()
+                    {
+                        return f64::NAN;
+                    }
+                    let diagonal = scores.iter().map(|u| u[i] * u[j]).sum::<f64>();
+                    // Bartlett lag-one correction. Do not couple records across gaps.
+                    let adjacent = scores
+                        .windows(2)
+                        .zip(records.windows(2))
+                        .filter(|(_, t)| (0. ..8.).contains(&(t[1].3 - t[0].3)))
+                        .map(|(u, _)| 0.5 * (u[0][i] * u[1][j] + u[1][i] * u[0][j]))
+                        .sum::<f64>();
+                    (diagonal + adjacent) * units[i] * units[j]
+                })
+            });
+        }
         println!(
             "{center} km: Ti {:.0}, Te {:.0}, v {:.1}, {}",
             p.ti_k, p.te_k, p.velocity_m_s, fit.status
@@ -473,10 +576,17 @@ pub fn run(args: &[String]) -> Result<()> {
             fractions,
             collision_rate,
             equal_temperatures,
+            covariance,
         ));
     }
     ensure!(!diagnostics.is_empty(), "No fit gates");
     let out = File::create_excl(&args[1])?;
+    if !tsys.is_empty() {
+        tsys.sort_by(f64::total_cmp);
+        out.new_attr::<f64>()
+            .create("system_temperature_k")?
+            .write_scalar(&tsys[tsys.len() / 2])?;
+    }
     if let Some(a) = &drivers {
         out.new_dataset_builder()
             .with_data(a)
@@ -527,10 +637,25 @@ pub fn run(args: &[String]) -> Result<()> {
         .with_data(&[azimuth, elevation])
         .create("azimuth_elevation_deg")?;
     let gates = out.create_group("gates")?;
-    for (center, fit, observed, lags, count, fractions, collision_rate, equal_temperatures) in
-        diagnostics
+    for (
+        center,
+        fit,
+        observed,
+        lags,
+        count,
+        fractions,
+        collision_rate,
+        equal_temperatures,
+        covariance,
+    ) in diagnostics
     {
         let g = gates.create_group(&center.to_string())?;
+        g.new_dataset_builder()
+            .with_data(&covariance)
+            .create("record_hac_covariance_power_or_ne_ti_te_v")?;
+        g.new_dataset_builder()
+            .with_data(&(0..4).map(|i| covariance[i][i].sqrt()).collect::<Vec<_>>())
+            .create("record_hac_standard_error_power_or_ne_ti_te_v")?;
         g.new_attr::<f64>()
             .create("ion_neutral_bgk_rate_s")?
             .write_scalar(&collision_rate)?;
@@ -604,7 +729,7 @@ fn tromso_field(range_km: f64, azimuth: f64, elevation: f64) -> Result<(f64, f64
 
 // A conservative componentwise screen for impulsive interference. The
 // output retains the number of records contributing to every lag estimate.
-fn reject_transients(values: &mut Vec<C>) {
+fn reject_transients(values: &mut Vec<(usize, C)>) {
     if values.len() < 12 {
         return;
     }
@@ -612,11 +737,11 @@ fn reject_transients(values: &mut Vec<C>) {
         v.sort_by(f64::total_cmp);
         (v[(v.len() - 1) / 2] + v[v.len() / 2]) * 0.5
     }
-    let re = median(values.iter().map(|v| v.re).collect());
-    let im = median(values.iter().map(|v| v.im).collect());
-    let sr = median(values.iter().map(|v| (v.re - re).abs()).collect()) * 1.4826;
-    let si = median(values.iter().map(|v| (v.im - im).abs()).collect()) * 1.4826;
-    values.retain(|v| {
+    let re = median(values.iter().map(|(_, v)| v.re).collect());
+    let im = median(values.iter().map(|(_, v)| v.im).collect());
+    let sr = median(values.iter().map(|(_, v)| (v.re - re).abs()).collect()) * 1.4826;
+    let si = median(values.iter().map(|(_, v)| (v.im - im).abs()).collect()) * 1.4826;
+    values.retain(|(_, v)| {
         (sr == 0. || (v.re - re).abs() <= 6. * sr) && (si == 0. || (v.im - im).abs() <= 6. * si)
     });
 }
