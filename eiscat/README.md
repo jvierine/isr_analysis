@@ -58,3 +58,34 @@ number-conserving BGK response. This uses a single effective rate across
 the ion mixture. Set `EISCAT_EQUAL_TEMPERATURE_BELOW_KM` to fit one shared
 temperature below the selected gate-center altitude. The HDF5 gate
 metadata records the rate and whether the temperatures were tied.
+
+Run the multiscale BELLA fit on a 128-core allocation with
+`bash eiscat/run_bella_multiscale.sh LAYOUT RECORD_DIRECTORY NEW_OUTPUT_DIRECTORY`.
+The 30-, 9-, and 1-minute stages are run in sequence with single-threaded
+window fits scheduled concurrently. Finer stages initialize density,
+temperatures and velocity by interpolating the two neighboring coarse
+profiles in time when both are available. All stages independently fit
+their corresponding native records. The electron-response cache evaluates
+the same interpolation rows on demand. For a paired comparison, set
+`EISCAT_EAGER_ELECTRON_CACHE=1` to precompute all rows.
+
+Gate products contain the four-parameter covariance and standard errors
+estimated by projecting the individual records through the final fit
+Jacobian. The same records contribute to multiple complex lags, and the
+covariance retains those correlations and the first temporal lag with
+a Bartlett weight of one half. The errors are local linear estimates
+conditional on the prescribed atmosphere and composition. Errors are
+withheld for fixed and active-bound parameters. The shared uncertainty
+is reported for both temperatures where they are tied.
+
+Build `bella_replay` from `eiscat/plots/Cargo.toml`, then run it with the fit
+output directory and an empty frame directory. Encode the PNG sequence at
+2 frames per second. The frame times come from the stage markers and
+filesystem completion times. Preserve subsecond modification times when
+copying results for a replay. The system-temperature trace uses the
+noise diode calibration increment and matched background power.
+
+```sh
+ffmpeg -framerate 2 -i 'frames/%06d.png' -vf 'fps=30,scale=1920:1080' \
+  -c:v libx264 -pix_fmt yuv420p -movflags +faststart bella-replay.mp4
+```
