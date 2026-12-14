@@ -160,6 +160,7 @@ dependencies = [
  "chrono",
  "hdf5-metno",
  "num-complex",
+ "rayon",
  "rmsis",
  "syisr-ac",
 ]
