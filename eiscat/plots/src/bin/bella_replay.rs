@@ -110,23 +110,48 @@ fn main() -> Result<()> {
         .filter(|v| v.is_finite())
         .fold(0., f64::max);
     let temperature_limit = (system_max / 100.).ceil().max(1.) * 100.;
+    let last_minute = stages
+        .iter()
+        .flatten()
+        .map(|w| w.minute + w.width)
+        .max()
+        .context("No fitted windows")?;
+    let (minutes, tick_step) = if last_minute <= 6 * 60 {
+        (last_minute.div_ceil(60) * 60, 1.)
+    } else {
+        (1440, 3.)
+    };
+    let xmax = minutes as f64 / 60.;
+    let ticks = (0..=(xmax / tick_step) as usize)
+        .map(|i| i as f64 * tick_step)
+        .collect::<Vec<_>>();
     let steps_per_s = 2.;
     let nframes = ((finish - start) * steps_per_s).ceil() as usize + 1;
-    let time: Vec<_> = (0..=1440).map(|m| m as f64 / 60.).collect();
-    let mut grid = vec![[f64::NAN; 4]; 1440 * (HEIGHTS.len() - 1)];
-    let mut tsys = vec![f64::NAN; 1440];
+    let time: Vec<_> = (0..=minutes).map(|m| m as f64 / 60.).collect();
+    let mut grid = vec![[f64::NAN; 4]; minutes * (HEIGHTS.len() - 1)];
+    let mut tsys = vec![f64::NAN; minutes];
+    let mut resolution = vec![0; minutes];
     let mut cursor = [0; 3];
     for frame in 0..nframes {
         let now = (start + frame as f64 / steps_per_s).min(finish);
         for (stage, windows) in stages.iter().enumerate() {
             while let Some(window) = windows.get(cursor[stage]).filter(|w| w.finished <= now) {
-                for min in window.minute..(window.minute + window.width).min(1440) {
+                for min in window.minute..(window.minute + window.width).min(minutes) {
                     tsys[min] = window.system_temperature;
+                    resolution[min] = stage + 1;
                     for (row, value) in window.values.iter().enumerate() {
-                        grid[row * 1440 + min] = *value;
+                        grid[row * minutes + min] = *value;
                     }
                 }
                 cursor[stage] += 1;
+            }
+        }
+        if frame + 1 == nframes {
+            for (min, _) in resolution.iter().enumerate().filter(|(_, &s)| s != 3) {
+                tsys[min] = f64::NAN;
+                for row in grid.chunks_exact_mut(minutes) {
+                    row[min] = [f64::NAN; 4];
+                }
             }
         }
         let active = stage_times.iter().rposition(|&t| t <= now).unwrap_or(0);
@@ -140,7 +165,7 @@ fn main() -> Result<()> {
         fig.labels.push(title);
         fig.labels.push(Label::new(
             format!(
-                "{:.1} s elapsed  ·  {} min integration  ·  {}/{} windows complete",
+                "{:.1} s elapsed  ·  Avaruus  ·  {} min integration  ·  {}/{} windows complete",
                 now - start,
                 CADENCES[active] / 60,
                 cursor[active],
@@ -153,16 +178,12 @@ fn main() -> Result<()> {
             let x = if field % 2 == 0 { 20. } else { 178. };
             let y = if field < 2 { 24. } else { 80. };
             let mut axes = Axes::new(
-                [0., 24.],
+                [0., xmax],
                 [80., 763.5],
                 "",
                 if field % 2 == 0 { "Altitude (km)" } else { "" },
             );
-            axes.xticks = if field < 2 {
-                vec![]
-            } else {
-                vec![0., 6., 12., 18., 24.]
-            };
+            axes.xticks = if field < 2 { vec![] } else { ticks.clone() };
             axes.yticks = vec![80., 250., 500., 750.];
             let mut panel = Panel::new(Rect::new(x, y, 112., 48.), axes);
             let limits = LIMITS[field];
@@ -190,25 +211,23 @@ fn main() -> Result<()> {
             ));
         }
         let mut axes = Axes::new(
-            [0., 24.],
+            [0., xmax],
             [0., temperature_limit],
             "UTC hour",
             r"$T_{\mathrm{sys}}$ (K)",
         );
-        axes.xticks = vec![0., 3., 6., 9., 12., 15., 18., 21., 24.];
+        axes.xticks = ticks.clone();
         let mut panel = Panel::new(Rect::new(20., 143., 270., 22.), axes);
-        for run in tsys.split(|v| !v.is_finite()) {
-            if run.is_empty() {
-                continue;
+        let mut points = Vec::new();
+        for (i, &v) in tsys.iter().chain(std::iter::once(&f64::NAN)).enumerate() {
+            if v.is_finite() {
+                points.extend([[time[i], v], [time[i + 1], v]]);
+            } else if !points.is_empty() {
+                panel.push(Layer::Line(Line::new(
+                    std::mem::take(&mut points),
+                    "#087a83",
+                )));
             }
-            let first =
-                (run.as_ptr() as usize - tsys.as_ptr() as usize) / std::mem::size_of::<f64>();
-            let points = run
-                .iter()
-                .enumerate()
-                .flat_map(|(i, &v)| [[time[first + i], v], [time[first + i + 1], v]])
-                .collect();
-            panel.push(Layer::Line(Line::new(points, "#087a83")));
         }
         fig.panels.push(panel);
         fig.save(output.join(format!("{frame:06}.png")))?;
