@@ -200,7 +200,7 @@ fn main() -> Result<()> {
         ));
     }
     figure.labels.push(Label::new(
-        "Faint: uncertain fit (20% opacity). White: missing estimate.",
+        r"Faint: uncertain fit (20\% opacity). White: missing estimate.",
         124.,
         figure.height_mm - 3.,
     ));
