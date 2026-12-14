@@ -116,21 +116,19 @@ def run_scheduler(comm, paths, placements, started):
         for (cadence, _), ranks in active.values():
             for rank in ranks:
                 slots[rank] = f"\x1b[32m{markers[cadence]}\x1b[0m"
-        header = f" BELLA | Rust plasma fits | {'shared memory' if comm is None else 'MPI'} | {len(slots)} core slots"
-        lines = [header, "=" * len(header),
-                 f" {'TOTAL ANALYSIS' if final else 'ELAPSED ANALYSIS'}  {now - started:7.2f} s"
-                 f"   |   Assigned {len(slots) - len(free):3}/{len(slots)}   |   Ready {len(ready_heap)}",
-                 "", " Assigned cores   C: 30 min   M: 9 min   F: 1 min   .: idle"]
-        for i in range(0, len(slots), 16):
-            lines.append(f" {i:03}-{min(i+15, len(slots)-1):03}  " + " ".join(slots[i:i+16]))
-        lines.append("")
+        mode = "local" if comm is None else "MPI"
+        clock = "Total" if final else "Elapsed"
+        lines = [f" BELLA | {mode} | {len(slots)} cores | {clock} {now - started:.2f} s",
+                 f" Assigned {len(slots) - len(free)}/{len(slots)}  C=30m M=9m F=1m .=idle"]
+        for i in range(0, len(slots), 32):
+            lines.append(f" {i:03}  " + "".join(slots[i:i+32]))
         for cadence in CADENCES:
             total = totals[cadence]
             done = total - remaining[cadence]
-            length = 24 * done // max(total, 1)
+            length = 16 * done // max(total, 1)
             fitted = sum(key[0] == cadence and value == "ok" for key, value in completed.items())
-            lines.append(f" {cadence // 60:2} min  [{('#' * length).ljust(24, '-')}]"
-                         f"  {done:4}/{total:<4}  {fitted:4} fitted")
+            lines.append(f" {cadence // 60:2}m [{('#' * length).ljust(16, '-')}]"
+                         f" {done:4}/{total:<4}  {fitted:4} fitted")
         print(("\x1b[H" if last_screen else "\x1b[2J\x1b[H") + "\n".join(lines) + "\x1b[J",
               end="\n", flush=True)
 
@@ -197,11 +195,12 @@ def run_scheduler(comm, paths, placements, started):
     if comm is not None:
         for rank in range(1, len(placements)):
             comm.send(None, dest=rank, tag=STOP)
-    for cadence in CADENCES:
-        outcomes = [result for key, result in completed.items() if key[0] == cadence]
-        print(f"{cadence}s: {outcomes.count('ok')} fits, "
-              f"{outcomes.count('insufficient_records')} insufficient windows", flush=True)
-    print(f"Analysis wall time: {finished - started:.2f} s", flush=True)
+    if not paths.live:
+        for cadence in CADENCES:
+            outcomes = [result for key, result in completed.items() if key[0] == cadence]
+            print(f"{cadence}s: {outcomes.count('ok')} fits, "
+                  f"{outcomes.count('insufficient_records')} insufficient windows", flush=True)
+        print(f"Analysis wall time: {finished - started:.2f} s", flush=True)
     if failures:
         raise RuntimeError(f"{len(failures)} unexpected fit failures: {failures[:5]}")
 
