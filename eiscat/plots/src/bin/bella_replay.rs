@@ -177,7 +177,7 @@ fn main() -> Result<()> {
         fig.raster_dpi = dpi;
         let title = Label::new(
             if demo {
-                "BELLA · Avaruus · 128 cores"
+                "128-core parallelized ISR plasma-parameter fit"
             } else {
                 "BELLA · 4 Dec 2026 · Avaruus"
             },
@@ -185,6 +185,10 @@ fn main() -> Result<()> {
             7.,
         );
         fig.labels.push(title);
+        if demo {
+            fig.labels
+                .push(Label::new("BELLA 1 min · 2026-12-04", 160., 14.));
+        }
         fig.labels.push(Label::new(
             format!(
                 "{:.1} s  ·  {} min fit  ·  {}/{} windows",
@@ -194,12 +198,12 @@ fn main() -> Result<()> {
                 stages[active].len()
             ),
             160.,
-            14.,
+            if demo { 21. } else { 14. },
         ));
         let fields: &[usize] = if demo { &[0, 3] } else { &[0, 1, 2, 3] };
         for &field in fields {
             let (x, y, width, height) = if demo {
-                (20., if field == 0 { 21. } else { 96. }, 270., 67.)
+                (20., if field == 0 { 28. } else { 88. }, 270., 55.)
             } else {
                 (
                     if field % 2 == 0 { 20. } else { 170. },
@@ -211,14 +215,18 @@ fn main() -> Result<()> {
             let mut axes = Axes::new(
                 [0., xmax],
                 [80., 763.5],
-                if demo && field == 3 { "UTC hour" } else { "" },
+                "",
                 if demo || field % 2 == 0 {
                     "Altitude (km)"
                 } else {
                     ""
                 },
             );
-            axes.xticks = if field < 2 { vec![] } else { ticks.clone() };
+            axes.xticks = if demo || field < 2 {
+                vec![]
+            } else {
+                ticks.clone()
+            };
             axes.yticks = if demo || field % 2 == 0 {
                 vec![80., 250., 500., 750.]
             } else {
@@ -252,10 +260,6 @@ fn main() -> Result<()> {
                     vec![limits[0], 0.5 * (limits[0] + limits[1]), limits[1]]
                 },
             ));
-        }
-        if demo {
-            fig.save(output.join(format!("{frame:06}.png")))?;
-            continue;
         }
         let mut axes = Axes::new(
             [0., xmax],
