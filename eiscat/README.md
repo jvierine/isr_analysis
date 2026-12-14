@@ -98,3 +98,22 @@ Copy the log into the finished run directory and use `BELLA_REPLAY_DEMO=1`.
 The upper-right grid uses the most recent 250 ms measurement at each
 replay frame. Green indicates at least 50% busy time and red indicates
 less. These counters include any other processes scheduled on those CPUs.
+
+On Avaruus, run `bash code/eiscat/run_bella_live.sh` from the
+`bella-20261204-demo` experiment directory. The live MPI dashboard shows
+core slots assigned to each cadence and elapsed wall time including MPI
+startup. Ranks can borrow idle CPU slots on the same node and use Rust
+threads for record decoding and altitude gates. A fine window can start
+as soon as the earlier-cadence windows needed to seed it have finished.
+`run_bella_mpi.py --shared-memory` uses the same queue on one node without
+MPI transport. Bind its process to one hardware thread per physical core.
+
+The live launcher enables the narrow decoded BELLA zero lag, which adds
+one real observation where supported. The 29 positive lags run from
+45 to 1305 microseconds. The separately archived long-pulse power has
+a 202 km slant-range response and is exported as a diagnostic with its
+matched far-range background removed. The product records the variance
+of the common background mean and its covariance with the raw power.
+The archived background groups contain only zero lag. A nonzero-lag
+noise template would require matched noise-only recordings or a verified
+receiver/correlator response.
