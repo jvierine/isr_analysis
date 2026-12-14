@@ -100,6 +100,7 @@ fn main() -> Result<()> {
     let workers = render_setting("BELLA_REPLAY_SHARDS", 1)?;
     let worker = render_setting("BELLA_REPLAY_SHARD", 0)?;
     let demo = std::env::var("BELLA_REPLAY_DEMO").as_deref() == Ok("1");
+    let header_x = render_setting("BELLA_REPLAY_HEADER_X_MM", 160)? as f64;
     ensure!(
         worker < workers,
         "Replay shard must be less than shard count"
@@ -201,13 +202,13 @@ fn main() -> Result<()> {
             } else {
                 "BELLA · 4 Dec 2026 · Avaruus"
             },
-            160.,
+            header_x,
             7.,
         );
         fig.labels.push(title);
         if demo {
             fig.labels
-                .push(Label::new("BELLA 1 min · 2026-12-04", 160., 14.));
+                .push(Label::new("BELLA 1 min · 2026-12-04", header_x, 14.));
         }
         fig.labels.push(Label::new(
             format!(
@@ -217,7 +218,7 @@ fn main() -> Result<()> {
                 cursor[active],
                 stages[active].len()
             ),
-            160.,
+            header_x,
             if demo { 21. } else { 14. },
         ));
         let sample = core_load.partition_point(|(epoch, _)| *epoch <= now);
