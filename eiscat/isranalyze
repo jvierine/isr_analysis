@@ -22,7 +22,7 @@ def main():
     env = dict(os.environ, **config["environment"])
 
     def path(key):
-        return str(Path(config[key]).expanduser().resolve())
+        return str(Path(config[key]).expanduser().absolute())
 
     env["EISCAT_LAUNCH_EPOCH"] = str(time.time())
     python = path("python")
