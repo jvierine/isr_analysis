@@ -121,7 +121,6 @@ fn add_diagnostics(
     xlim: [f64; 2],
 ) -> Result<()> {
     let mut traces = [vec![], vec![], vec![]];
-    let mut calibrated = false;
     let mut nominal = false;
     if let Some(source) = source {
         for batch in source
@@ -131,14 +130,11 @@ fn add_diagnostics(
         {
             let g = source.group(&batch)?;
             let times = g.dataset("end_unix_s")?.read_raw::<f64>()?;
-            calibrated = g.link_exists("system_temperature_k");
-            let noise = g
-                .dataset(if calibrated {
-                    "system_temperature_k"
-                } else {
-                    "receiver_power"
-                })?
-                .read_raw::<f64>()?;
+            let temperature = if g.link_exists("system_temperature_k") {
+                g.dataset("system_temperature_k")?.read_raw::<f64>()?
+            } else {
+                vec![f64::NAN; times.len()]
+            };
             nominal = !g.link_exists("azimuth_deg") || !g.link_exists("elevation_deg");
             let angles = if nominal {
                 [vec![74.97; times.len()], vec![89.93; times.len()]]
@@ -150,12 +146,13 @@ fn add_diagnostics(
             };
             for (i, time) in times.into_iter().enumerate() {
                 let x = (time - midnight) / 3600.;
-                if x < xlim[0] || x > xlim[1] || !(noise[i] > 0. && noise[i].is_finite()) {
+                if x < xlim[0] || x > xlim[1] {
                     continue;
                 }
-                for (trace, y) in traces
-                    .iter_mut()
-                    .zip([noise[i], angles[0][i], angles[1][i]])
+                for (trace, y) in
+                    traces
+                        .iter_mut()
+                        .zip([temperature[i], angles[0][i], angles[1][i]])
                 {
                     if y.is_finite() {
                         trace.push([x, y]);
@@ -164,34 +161,14 @@ fn add_diagnostics(
             }
         }
     }
-    let mut levels: Vec<f64> = traces[0].iter().map(|p| p[1]).collect();
-    levels.sort_by(f64::total_cmp);
-    let max = if calibrated {
-        1000.
-    } else if levels.is_empty() {
-        1.
-    } else {
-        let ceiling = levels[(levels.len() - 1) * 98 / 100];
-        let decade = 10_f64.powf(ceiling.log10().floor());
-        (ceiling / decade).ceil() * decade
-    };
+    let calibrated = !traces[0].is_empty();
+    let max = 1000.;
     let angle_max = if traces[1].iter().any(|point| point[1] > 100.) {
         360.
     } else {
         100.
     };
-    let mut axes = Axes::new(
-        xlim,
-        [0., max],
-        "Time (UTC)",
-        if calibrated {
-            r"$T_{sys}$ (K)"
-        } else if source.is_some() {
-            r"Noise (ADU$^2$)"
-        } else {
-            ""
-        },
-    );
+    let mut axes = Axes::new(xlim, [0., max], "Time (UTC)", r"$T_{sys}$ (K)");
     axes.yticks = vec![0., max / 2., max];
     axes.secondary_y = Some(SecondaryAxis::new(
         "Az / El (deg)",
@@ -218,7 +195,7 @@ fn add_diagnostics(
         if calibrated {
             r"$T_{sys}$"
         } else if source.is_some() {
-            r"Receiver noise ($T_{sys}$ unavailable)"
+            r"$T_{sys}$ unavailable"
         } else {
             "Radar diagnostics unavailable"
         },
