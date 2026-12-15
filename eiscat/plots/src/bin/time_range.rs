@@ -155,7 +155,9 @@ fn main() -> Result<()> {
         } else if full_day {
             axes.xticks = (0..=8).map(|i| (3 * i) as f64).collect();
         }
-        if low_gates {
+        if low_beata {
+            axes.yticks = vec![50., 100., 200., 400., 600.];
+        } else if low_gates {
             axes.yticks = vec![80., 150., 250., 350., 450., 550., 650., 750.];
         }
         let mut p = Panel::new(Rect::new(23., y, 155., 46.), axes);
