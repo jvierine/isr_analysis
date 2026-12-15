@@ -1,0 +1,221 @@
+//! Compare paired SPADE profiles with uncertainty across independent voltage dumps.
+use anyhow::{ensure, Result};
+use hdf5::File;
+use rustplotlib::*;
+use std::path::Path;
+
+const BIN: f64 = 600.;
+const BINS: usize = 145;
+
+#[derive(Clone, Copy, Default)]
+struct Stats {
+    n: usize,
+    mean: f64,
+    m2: f64,
+}
+
+impl Stats {
+    fn add(&mut self, value: f64) {
+        if value.is_finite() {
+            self.n += 1;
+            let delta = value - self.mean;
+            self.mean += delta / self.n as f64;
+            self.m2 += delta * (value - self.mean);
+        }
+    }
+
+    fn summary(self) -> [f64; 3] {
+        if self.n < 10 {
+            return [f64::NAN; 3];
+        }
+        let error = (self.m2 / ((self.n - 1) * self.n) as f64).sqrt();
+        [
+            self.mean,
+            error,
+            if error > 0. {
+                self.mean / error
+            } else {
+                f64::NAN
+            },
+        ]
+    }
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    ensure!(
+        args.len() == 3,
+        "spade_compare PROFILES.h5 OUTPUT.h5 OUTPUT.png"
+    );
+    let src = File::open(&args[0])?;
+    let range = src.dataset("slant_range_km")?.read_raw::<f64>()?;
+    let names = ["auto_power", "coherent_lag_real", "coherent_lag_imag"];
+    let mut all = vec![vec![Stats::default(); BINS * range.len()]; names.len()];
+    let batches = src
+        .member_names()?
+        .into_iter()
+        .filter(|s| s.starts_with("batch_"))
+        .collect::<Vec<_>>();
+    ensure!(!batches.is_empty(), "No processed batches");
+    let start = src
+        .group(&batches[0])?
+        .dataset("end_unix_s")?
+        .read_raw::<f64>()?[0];
+    let origin = (start / BIN).floor() * BIN;
+    let mut accepted = 0;
+    let mut total = 0;
+    let mut coherence: f64 = 0.;
+    for batch in batches {
+        let g = src.group(&batch)?;
+        let time = g.dataset("end_unix_s")?.read_raw::<f64>()?;
+        let pulses = g.dataset("valid_pulses")?.read_raw::<f64>()?;
+        let tx = g.dataset("tx_repeat_coherence")?.read_raw::<f64>()?;
+        let data = names
+            .iter()
+            .map(|name| g.dataset(&format!("{name}_sum"))?.read_raw::<f64>())
+            .collect::<hdf5::Result<Vec<_>>>()?;
+        for (i, &timestamp) in time.iter().enumerate() {
+            total += 1;
+            let bin = ((timestamp - origin) / BIN).floor() as usize;
+            if bin >= BINS || pulses[i] <= 0. {
+                continue;
+            }
+            accepted += 1;
+            coherence += tx[i];
+            for (j, _) in range.iter().enumerate() {
+                for (group, values) in all.iter_mut().zip(&data) {
+                    group[j * BINS + bin].add(values[i * range.len() + j] / pulses[i]);
+                }
+            }
+        }
+    }
+    ensure!(
+        accepted > 0,
+        "No voltage records with usable transmit pickup"
+    );
+    let summary = all
+        .into_iter()
+        .map(|grid| grid.into_iter().map(Stats::summary).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    let output = File::create_excl(&args[1])?;
+    output
+        .new_dataset_builder()
+        .with_data(&range)
+        .create("slant_range_km")?;
+    output
+        .new_dataset_builder()
+        .with_data(
+            &(0..=BINS)
+                .map(|i| origin + BIN * i as f64)
+                .collect::<Vec<_>>(),
+        )
+        .create("utc_unix_edges")?;
+    for (grid, name) in summary.iter().zip(names) {
+        for (i, quantity) in ["mean", "standard_error", "signed_snr"]
+            .into_iter()
+            .enumerate()
+        {
+            output
+                .new_dataset::<f64>()
+                .shape((range.len(), BINS))
+                .create(format!("{name}_{quantity}").as_str())?
+                .write_raw(&grid.iter().map(|x| x[i]).collect::<Vec<_>>())?;
+        }
+    }
+    let mut figure = Figure::new(IntendedUse::Custom {
+        width_mm: 220.,
+        font_pt: 10.,
+    });
+    figure.height_mm = 144.;
+    figure.labels.push(Label::new(
+        "EISCAT UHF beam park · 17–18 September 2023",
+        110.,
+        7.,
+    ));
+    let scale = figure.scale(Scale::new(
+        [-6., 6.],
+        Normalization::Linear,
+        ColorMap::diverging(),
+    )?);
+    let offset = origin.rem_euclid(86400.) / 3600.;
+    let time_edges = (0..=BINS)
+        .map(|i| offset + i as f64 * BIN / 3600.)
+        .collect::<Vec<_>>();
+    let dr = range[1] - range[0];
+    let range_edges = (0..=range.len())
+        .map(|i| range[0] + (i as f64 - 0.5) * dr)
+        .collect::<Vec<_>>();
+    for (row, title) in ["Decoded power", "Coherent 24 µs lag"]
+        .into_iter()
+        .enumerate()
+    {
+        let y = 19. + row as f64 * 55.;
+        figure.labels.push(Label::new(title, 109., y - 3.));
+        let mut axes = Axes::new(
+            [time_edges[0], time_edges[BINS]],
+            [175., 1450.],
+            if row == 1 {
+                "Hours UTC since 17 September 00:00"
+            } else {
+                ""
+            },
+            "Slant range (km)",
+        );
+        axes.xticks = if row == 0 {
+            vec![]
+        } else {
+            vec![15., 18., 21., 24., 27., 30., 33., 36.]
+        };
+        let mut panel = Panel::new(Rect::new(23., y, 172., 47.), axes);
+        panel.pcolormesh(
+            time_edges.clone(),
+            range_edges.clone(),
+            summary[row].iter().map(|x| x[2]).collect(),
+            scale,
+        )?;
+        figure.panels.push(panel);
+    }
+    figure.colorbars.push(Colorbar::new(
+        Rect::new(199., 19., 3., 102.),
+        scale,
+        "Mean / standard error",
+        vec![-6., -3., 0., 3., 6.],
+    ));
+    figure.save(Path::new(&args[2]))?;
+    println!(
+        "records {total}, usable transmit {accepted}, mean repeat coherence {:.5}",
+        coherence / accepted as f64
+    );
+    for [lo, hi] in [
+        [450., 650.],
+        [650., 850.],
+        [850., 1050.],
+        [1050., 1250.],
+        [1800., 2200.],
+    ] {
+        let select = range
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| (lo..hi).contains(*r));
+        let mut paired: Vec<_> = select
+            .flat_map(|(j, _)| j * BINS..(j + 1) * BINS)
+            .filter_map(|i| {
+                let [a, b] = [summary[0][i][2], summary[1][i][2]];
+                (a.is_finite() && b.is_finite()).then_some([a, b])
+            })
+            .collect();
+        if paired.is_empty() {
+            continue;
+        }
+        let n = paired.len();
+        let a3 = paired.iter().filter(|x| x[0] >= 3.).count();
+        let b3 = paired.iter().filter(|x| x[1] >= 3.).count();
+        let improved = paired.iter().filter(|x| x[1] > x[0]).count();
+        paired.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        let a = paired[n / 2][0];
+        paired.sort_by(|x, y| x[1].total_cmp(&y[1]));
+        let b = paired[n / 2][1];
+        println!("{lo:.0}–{hi:.0} km: paired {n}, median score {a:.2} / {b:.2}, ≥3 {a3} / {b3}, coherent higher {improved}");
+    }
+    Ok(())
+}
