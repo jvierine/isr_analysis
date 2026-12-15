@@ -195,18 +195,26 @@ fn main() -> Result<()> {
         let mut axes = Axes::new(
             [time_edges[0], time_edges[bins]],
             [175., 1450.],
-            if row == 1 {
-                "Hours UTC since 17 September 00:00"
-            } else {
-                ""
-            },
+            if row == 1 { "Time (UTC)" } else { "" },
             "Slant range (km)",
         );
-        axes.xticks = if row == 0 {
-            vec![]
-        } else {
-            vec![15., 18., 21., 24., 27., 30., 33., 36.]
-        };
+        axes.xticks = (0..=48)
+            .step_by(3)
+            .map(f64::from)
+            .filter(|h| *h >= time_edges[0] && *h <= time_edges[bins])
+            .collect();
+        axes.xticklabels = Some(
+            axes.xticks
+                .iter()
+                .map(|h| {
+                    if row == 0 {
+                        String::new()
+                    } else {
+                        format!("{:02}:00", *h as u32 % 24)
+                    }
+                })
+                .collect(),
+        );
         let mut panel = Panel::new(Rect::new(23., y, 172., 47.), axes);
         panel.pcolormesh(
             time_edges.clone(),
