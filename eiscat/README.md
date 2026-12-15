@@ -257,3 +257,13 @@ pulse-code-synchronous voltage, `SPADE_RECEIVER_MASK_US` for comma-separated
 correlation products whose samples share a transmitted baud. These
 affect the observed covariance and must be included in any subsequent
 receiver and range response used to fit plasma parameters.
+
+Use `spade_density_proxy COHERENT.h5 FIT.h5 OUTPUT.h5 OUTPUT.png` in the plots
+crate to compare the coherent products with the ionosonde-calibrated gated
+density. Each proxy is the median of the signed real lag multiplied by slant
+range squared and divided by transmitter power and receiver power within the
+gated-fit time window. A single coefficient per coherent window transfers the
+gated fit's density scale by matching positive values between 250 and 450 km.
+The signed proxy is saved in HDF5 and nonpositive values have no log colour.
+The transferred scale does not account for the coherent range response or
+establish an independent topside density calibration.
