@@ -17,8 +17,15 @@ fn write_grid(path: &Path, values: &[f32]) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     ensure!(
-        args.len() == 4,
-        "beata_web PROFILE_DIR PLASMA_H5 OUTPUT_DIR DATE"
+        args.len() == 5,
+        "beata_web PROFILE_DIR PLASMA_H5 OUTPUT_DIR DATE LAG_LAYOUT"
+    );
+    let layout = File::open(&args[4])?;
+    let radar_frequencies = layout.dataset("radar_frequency_hz")?.read_raw::<f64>()?;
+    let radar_hz = radar_frequencies[0];
+    ensure!(
+        radar_frequencies.iter().all(|&f| f == radar_hz),
+        "Mixed radar frequencies"
     );
     let out = Path::new(&args[2]);
     fs::create_dir_all(out)?;
@@ -119,12 +126,16 @@ fn main() -> Result<()> {
                     let log_ne = f64::from(fields[0][fit_cell]);
                     let te = f64::from(fields[2][fit_cell]);
                     let ti = f64::from(fields[1][fit_cell]);
-                    if !log_ne.is_finite() || !te.is_finite() || !ti.is_finite() {
+                    if !log_ne.is_finite()
+                        || !te.is_finite()
+                        || !ti.is_finite()
+                        || !values[channel * MINUTES + minute].is_finite()
+                    {
                         continue;
                     }
                     let ion_ne = 10_f64.powf(log_ne);
                     if let Ok(estimate) =
-                        guisdap_core::calibration::estimate(frequency_hz, 930e6, te, ti, ion_ne)
+                        guisdap_core::calibration::estimate(frequency_hz, radar_hz, te, ti, ion_ne)
                     {
                         let i = 3 * (channel * MINUTES + minute);
                         calibration[i] = estimate.plasma_density_m3 as f32;
