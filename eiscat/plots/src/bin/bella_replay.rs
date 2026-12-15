@@ -154,7 +154,7 @@ fn main() -> Result<()> {
                     .read_raw()?)
             })
             .transpose()?
-            .filter(|altitudes| altitudes.contains(&55.))
+            .filter(|altitudes| altitudes.first().is_some_and(|height| *height < 80.))
     } else {
         None
     };

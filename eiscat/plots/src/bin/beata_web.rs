@@ -44,6 +44,7 @@ fn main() -> Result<()> {
         .map(|p| (p[0] + p[1]) * 0.5)
         .collect();
     let mut fields = vec![vec![f32::NAN; altitude.len() * MINUTES]; 4];
+    let mut diagnostics = vec![f32::NAN; 3 * MINUTES];
     for profile in profiles {
         let h = File::open(profile)?;
         let time = h.dataset("record_utc_seconds_of_day")?.read_raw::<f64>()?;
@@ -51,6 +52,15 @@ fn main() -> Result<()> {
         if minute >= MINUTES {
             continue;
         }
+        let pointing = h.dataset("azimuth_elevation_deg")?.read_raw::<f64>()?;
+        if h.attr_names()?
+            .iter()
+            .any(|name| name == "system_temperature_k")
+        {
+            diagnostics[minute] = h.attr("system_temperature_k")?.read_scalar::<f64>()? as f32;
+        }
+        diagnostics[MINUTES + minute] = pointing[0].rem_euclid(360.) as f32;
+        diagnostics[2 * MINUTES + minute] = pointing[1] as f32;
         let heights = h.dataset("altitude_km")?.read_raw::<f64>()?;
         for (height, result) in heights.into_iter().zip(eiscat_plots::screened_values(&h)?) {
             let Some(row) = altitude_edges
@@ -68,6 +78,7 @@ fn main() -> Result<()> {
         write_grid(&out.join(format!("{name}.f32")), field)?;
     }
 
+    write_grid(&out.join("diagnostics.f32"), &diagnostics)?;
     let plasma = File::open(&args[1])?;
     let time = plasma.dataset("utc_seconds_of_day")?.read_raw::<f64>()?;
     let band = plasma.group("band_0")?;
@@ -157,7 +168,8 @@ fn main() -> Result<()> {
             "date": args[3].to_string_lossy(), "altitude_km": altitude,
         "altitude_edges_km": altitude_edges,
             "frequency_mhz": frequency.iter().map(|x| x * 1e-6).collect::<Vec<_>>(),
-            "spectra": spectra, "minutes": MINUTES, "nominal_magic_constant": 0.70
+            "spectra": spectra, "minutes": MINUTES, "nominal_magic_constant": 0.70,
+        "diagnostics": "diagnostics.f32"
         }))?,
     )?;
     Ok(())

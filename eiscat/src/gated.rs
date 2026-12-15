@@ -321,9 +321,8 @@ pub fn run(args: &[String]) -> Result<()> {
     if low_vhf {
         gates.extend([80., 100., 125.].map(|center| (center, None)));
     } else if low_beata {
-        gates.extend([55., 65., 75.].map(|center| (center, Some((center - 5., center + 5.)))));
-        gates.extend((0..47).map(|i| {
-            let lo = 80. + 1.5 * f64::from(i);
+        gates.extend((0..67).map(|i| {
+            let lo = 50. + 1.5 * f64::from(i);
             let hi = lo + 1.5;
             ((lo + hi) / 2., Some((lo, hi)))
         }));
@@ -513,7 +512,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     ranges.extend(samples.iter().map(|&(_, r)| r));
                     response_width = response_width.max(width[g] * unit_km);
                 }
-                if products.len() < 8 {
+                if products.len() < if density_only { 3 } else { 8 } {
                     return Ok(None);
                 }
                 let scale = products
@@ -817,7 +816,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     correlation,
                     used_covariance,
                     holdout_score,
-                    gate_width,
+                    native_bounds.map_or(gate_width, |(lo, hi)| hi - lo),
                     [
                         ranges.iter().copied().fold(f64::INFINITY, f64::min),
                         ranges.iter().copied().fold(f64::NEG_INFINITY, f64::max),

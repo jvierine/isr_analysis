@@ -66,6 +66,12 @@ pub fn screened_values(file: &File) -> Result<Vec<[f64; 4]>> {
 
 /// Display sampled gates at their actual lower and upper boundaries.
 pub fn beata_altitude_edges(altitudes: &[f64]) -> Vec<f64> {
+    if altitudes.contains(&50.75) || altitudes.contains(&52.25) {
+        return (0..=67)
+            .map(|i| 50. + 1.5 * f64::from(i))
+            .chain((1..=19).map(|i| 137.5 + 25. * f64::from(i)))
+            .collect();
+    }
     let mut edges = vec![50., 60., 70., 80.];
     if altitudes.contains(&156.5) {
         edges.extend((1..=47).map(|i| 80. + 1.5 * f64::from(i)));
