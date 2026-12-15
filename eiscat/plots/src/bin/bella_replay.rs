@@ -31,7 +31,7 @@ struct ResultWindow {
     transmit_power_kw: f64,
 }
 
-fn windows(root: &Path, cadence: usize) -> Result<Vec<ResultWindow>> {
+fn windows(root: &Path, cadence: usize, heights: &[f64]) -> Result<Vec<ResultWindow>> {
     let mut windows = Vec::new();
     for entry in fs::read_dir(root.join(cadence.to_string()))? {
         let entry = entry?;
@@ -48,10 +48,10 @@ fn windows(root: &Path, cadence: usize) -> Result<Vec<ResultWindow>> {
             .parse()?;
         let minute = tag / 10000 * 60 + tag / 100 % 100;
         let altitude = read("altitude_km")?;
-        let mut values = vec![[f64::NAN; 4]; HEIGHTS.len() - 1];
+        let mut values = vec![[f64::NAN; 4]; heights.len() - 1];
         for (field, key) in FIELDS.iter().enumerate() {
             for (&height, val) in altitude.iter().zip(read(key)?) {
-                if let Some(row) = HEIGHTS
+                if let Some(row) = heights
                     .windows(2)
                     .position(|p| (p[0]..p[1]).contains(&height))
                 {
@@ -149,8 +149,22 @@ fn main() -> Result<()> {
         epoch("start_540")?,
         epoch("start_60")?,
     ];
+    let experiment = std::env::var("EISCAT_REPLAY_EXPERIMENT").unwrap_or_else(|_| "BELLA".into());
+    let date = std::env::var("EISCAT_REPLAY_DATE").unwrap_or_else(|_| "2026-12-04".into());
+    let beata = experiment == "BEATA";
+    let heights: Vec<_> = if beata {
+        (0..=19).map(|i| 137.5 + 25. * i as f64).collect()
+    } else {
+        HEIGHTS.to_vec()
+    };
+    let height_ticks = if beata {
+        vec![150., 250., 400., 600.]
+    } else {
+        vec![80., 250., 500., 750.]
+    };
+    let altitude_limits = [heights[0], *heights.last().unwrap()];
     let stages = CADENCES
-        .map(|c| windows(root, c))
+        .map(|c| windows(root, c, &heights))
         .into_iter()
         .collect::<Result<Vec<_>>>()?;
     let last_minute = stages
@@ -172,7 +186,7 @@ fn main() -> Result<()> {
     ensure!(steps_per_s > 0., "Replay frame rate must be positive");
     let nframes = ((finish - start) * steps_per_s).ceil() as usize + 1;
     let time: Vec<_> = (0..=minutes).map(|m| m as f64 / 60.).collect();
-    let mut grid = vec![[f64::NAN; 4]; minutes * (HEIGHTS.len() - 1)];
+    let mut grid = vec![[f64::NAN; 4]; minutes * (heights.len() - 1)];
     let mut tsys = vec![f64::NAN; minutes];
     let mut tx = vec![f64::NAN; minutes];
     let peak_tx = stages
@@ -222,17 +236,20 @@ fn main() -> Result<()> {
         fig.raster_dpi = dpi;
         let title = Label::new(
             if demo {
-                "128-core parallelized ISR plasma-parameter fit"
+                "128-core parallelized ISR plasma-parameter fit".to_owned()
             } else {
-                "BELLA · 4 Dec 2026 · Avaruus"
+                format!("{experiment} · {date} · Avaruus")
             },
             header_x,
             7.,
         );
         fig.labels.push(title);
         if demo {
-            fig.labels
-                .push(Label::new("BELLA 1 min · 2026-12-04", header_x, 14.));
+            fig.labels.push(Label::new(
+                format!("{experiment} 1 min · {date}"),
+                header_x,
+                14.,
+            ));
         }
         fig.labels.push(Label::new(
             format!(
@@ -247,7 +264,7 @@ fn main() -> Result<()> {
         ));
         if terminal {
             fig.labels.push(Label::new(
-                r"\texttt{j@avaruus | BELLA adaptive fit}",
+                format!(r"\texttt{{j@avaruus | {experiment} fit}}"),
                 243.,
                 4.,
             ));
@@ -316,7 +333,7 @@ fn main() -> Result<()> {
             };
             let mut axes = Axes::new(
                 [0., xmax],
-                [80., 763.5],
+                altitude_limits,
                 "",
                 if demo || field % 2 == 0 {
                     "Altitude (km)"
@@ -330,7 +347,7 @@ fn main() -> Result<()> {
                 ticks.clone()
             };
             axes.yticks = if demo || field % 2 == 0 {
-                vec![80., 250., 500., 750.]
+                height_ticks.clone()
             } else {
                 vec![]
             };
@@ -347,7 +364,7 @@ fn main() -> Result<()> {
             )?);
             panel.pcolormesh(
                 time.clone(),
-                HEIGHTS.to_vec(),
+                heights.clone(),
                 grid.iter().map(|v| v[field]).collect(),
                 scale,
             )?;
