@@ -7,5 +7,7 @@ anyhow = "1"
 byteorder = "1"
 bzip2 = "0.5"
 num-complex = "0.4"
+serde_json = "1"
+guisdap-core = { git = "https://github.com/jvierine/ruisdap", rev = "c64a224be9339cd318cb8a7e59461c103543ade7" }
 rustplotlib = { git = "https://github.com/jvierine/rustplotlib", rev = "b8ea92da0d68e08ec035704d4698f50cb41d8961" }
 hdf5 = { package = "hdf5-metno", version = "0.12" }

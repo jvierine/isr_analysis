@@ -267,7 +267,7 @@ pub fn run(args: &[String]) -> Result<()> {
             .filter_map(|(i, height)| {
                 let value = [power[i], ti[i], te[i], velocity[i]];
                 (value.iter().all(|x| x.is_finite()) && power[i] > 0. && ti[i] > 0. && te[i] > 0.)
-                    .then_some((height as i32, value))
+                    .then_some(((4. * height).round() as i32, value))
             })
             .collect::<std::collections::BTreeMap<_, _>>();
         let midpoint = (t
@@ -317,22 +317,27 @@ pub fn run(args: &[String]) -> Result<()> {
     // Keep native range geometry separate from altitude.
     let mut rows = Vec::new();
     let mut diagnostics = Vec::new();
-    let bottom: &[i32] = if low_vhf {
-        &[80, 100, 125]
+    let mut gates = Vec::new();
+    if low_vhf {
+        gates.extend([80., 100., 125.].map(|center| (center, None)));
     } else if low_beata {
-        &[55, 65, 75, 85, 95, 105, 115, 125, 135]
-    } else {
-        &[]
-    };
-    let centers: Vec<_> = bottom
-        .iter()
-        .copied()
-        .chain((150..=if expected == 28946 { 750 } else { 600 }).step_by(25))
-        .collect();
-    let results = centers
+        gates.extend([55., 65., 75.].map(|center| (center, Some((center - 5., center + 5.)))));
+        gates.extend((0..47).map(|i| {
+            let lo = 80. + 1.5 * f64::from(i);
+            let hi = lo + 1.5;
+            ((lo + hi) / 2., Some((lo, hi)))
+        }));
+        gates.push((156.5, Some((150.5, 162.5))));
+    }
+    gates.extend(
+        ((if low_beata { 175 } else { 150 })..=if expected == 28946 { 750 } else { 600 })
+            .step_by(25)
+            .map(|center| (f64::from(center), None)),
+    );
+    let results = gates
         .into_par_iter()
-        .map(|center| {
-            let density_only = low_beata && center < 80;
+        .map(|(center, native_bounds)| {
+            let density_only = low_beata && center < 80.;
             let fit_width = |gate_width: f64| {
                 // Resolve the narrow, collision-dominated 80 km line at any Doppler
                 // shift admitted by the solver. Interpolate the measured complex
@@ -341,7 +346,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 for (i, pair) in frequency.windows(2).enumerate() {
                     let width = pair[1] - pair[0];
                     let splits =
-                        if (center == 80 || density_only) && pair[0] < 3400. && pair[1] > -3400. {
+                        if (center == 80. || density_only) && pair[0] < 3400. && pair[1] > -3400. {
                             (width / 7.5).ceil() as usize
                         } else {
                             1
@@ -362,27 +367,25 @@ pub fn run(args: &[String]) -> Result<()> {
                 let mut response_width: f64 = 0.;
                 let mut ranges = Vec::new();
                 let mut inlier_counts = Vec::new();
-                let half_width = if expected == 28946 && center >= 450 {
+                let half_width = if expected == 28946 && center >= 450. {
                     gate_width * 0.5
                 } else {
                     12.5
                 };
                 let inside = |r: f64, half: f64| {
-                    r > 0.
-                        && (expected != 28946 || r <= 1338.)
-                        && if low_beata && center < 150 {
-                            (center as f64 - 5. ..(center as f64 + 5.).min(137.5))
-                                .contains(&altitude(r))
-                        } else {
-                            match center {
-                                80 => (80. ..90.).contains(&altitude(r)),
-                                100 => (90. ..112.5).contains(&altitude(r)),
-                                750 if expected == 28946 => {
-                                    r <= 1338. && altitude(r) >= 750. - half
-                                }
-                                _ => (altitude(r) - center as f64).abs() < half,
-                            }
-                        }
+                    if r <= 0. || (expected == 28946 && r > 1338.) {
+                        return false;
+                    }
+                    let height = altitude(r);
+                    if let Some((lo, hi)) = native_bounds {
+                        return (lo..hi).contains(&height);
+                    }
+                    match center {
+                        80. => (80. ..90.).contains(&height),
+                        100. => (90. ..112.5).contains(&height),
+                        750. if expected == 28946 => height >= 750. - half,
+                        _ => (height - center).abs() < half,
+                    }
                 };
                 for &g in &block_groups {
                     let samples: Vec<_> = (0..count[g] as usize)
@@ -541,7 +544,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     let input = rmsis::Input::consistent(
                         doy as i32,
                         mid_utc,
-                        center as f64,
+                        center,
                         69.586,
                         19.227,
                         a[0],
@@ -559,9 +562,22 @@ pub fn run(args: &[String]) -> Result<()> {
                     [0., 1., 0., 0., 0., 0.]
                 } else {
                     match &iri {
-                        Some(profile) => *profile
-                            .get(&center)
-                            .context("IRI omitted a fitted altitude")?,
+                        Some(profile) => {
+                            let (&lo, a) = profile
+                                .range(..=center.floor() as i32)
+                                .next_back()
+                                .context("IRI lower altitude missing")?;
+                            let (&hi, b) = profile
+                                .range(center.ceil() as i32..)
+                                .next()
+                                .context("IRI upper altitude missing")?;
+                            let w = if lo == hi {
+                                0.
+                            } else {
+                                (center - f64::from(lo)) / f64::from(hi - lo)
+                            };
+                            std::array::from_fn(|i| a[i] + w * (b[i] - a[i]))
+                        }
                         None => [1., 0., 0., 0., 0., 0.],
                     }
                 };
@@ -588,9 +604,9 @@ pub fn run(args: &[String]) -> Result<()> {
                         terms,
                     }],
                 };
-                let mut candidates = initial
-                    .iter()
-                    .filter_map(|(t, gates)| gates.get(&center).map(|v| (*t, *v)));
+                let mut candidates = initial.iter().filter_map(|(t, gates)| {
+                    gates.get(&((4. * center).round() as i32)).map(|v| (*t, *v))
+                });
                 let [power, ti_k, te_k, velocity_m_s] = if let Some((left, a)) = candidates.next() {
                     if let Some((right, b)) = candidates.next().filter(|(right, _)| *right > left) {
                         let w = ((mid_utc - left) / (right - left)).clamp(0., 1.);
@@ -598,12 +614,12 @@ pub fn run(args: &[String]) -> Result<()> {
                     } else {
                         a
                     }
-                } else if center < 150 {
+                } else if center < 150. {
                     [f64::NAN, neutral_temperature, neutral_temperature, 0.]
                 } else {
                     [f64::NAN, 1000., 1500., 0.]
                 };
-                let equal_temperatures = !density_only && (center as f64) < equal_below;
+                let equal_temperatures = !density_only && (center) < equal_below;
                 let seed = Node {
                     power_adu2: if power.is_finite() {
                         (power / if calibrated { 1e11 } else { scale })
@@ -769,7 +785,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     p.ti_k, p.te_k, p.velocity_m_s, fit.status
                 );
                 let row = [
-                    center as f64,
+                    center,
                     ranges.iter().sum::<f64>() / ranges.len() as f64,
                     response_width,
                     if calibrated {
@@ -810,7 +826,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 );
                 Ok(Some((row, diagnostic)))
             };
-            if !adaptive_topside || expected != 28946 || center < 450 {
+            if !adaptive_topside || expected != 28946 || center < 450. {
                 return fit_width(topside_width);
             }
             let mut last_fit = None;
@@ -975,6 +991,9 @@ pub fn run(args: &[String]) -> Result<()> {
             .write_scalar(&efficiency)?;
     }
     if low_beata {
+        out.new_attr::<u8>()
+            .create("beata_native_e_region_150km")?
+            .write_scalar(&1)?;
         out.new_attr::<u8>()
             .create("beata_density_only_below_80_km")?
             .write_scalar(&1)?;

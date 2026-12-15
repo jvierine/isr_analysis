@@ -74,6 +74,12 @@ fn main() -> Result<()> {
         .attr_names()?
         .iter()
         .any(|name| name == "beata_density_only_below_80_km");
+    if low_beata {
+        range_edges = eiscat_plots::beata_altitude_edges(
+            &first_profile.dataset("altitude_km")?.read_raw::<f64>()?,
+        );
+    }
+    let hi = *range_edges.last().unwrap();
     let lo = range_edges[0];
     let nr = range_edges.len() - 1;
     let nt = last - first + 1;
@@ -128,6 +134,7 @@ fn main() -> Result<()> {
             nt,
             &range_edges,
             vhf,
+            low_beata,
             &mut grids,
         )?;
     }
@@ -144,7 +151,7 @@ fn main() -> Result<()> {
             [time_edges[0], *time_edges.last().unwrap()],
             [lo, hi],
             if bottom { "UTC hour" } else { "" },
-            if vhf {
+            if vhf || low_beata {
                 "Altitude (km)"
             } else {
                 "Slant range (km)"
@@ -203,7 +210,7 @@ fn main() -> Result<()> {
     }
     figure.labels.push(Label::new(
         if low_beata {
-            "White: missing or rejected fit. Below 80 km only density is fitted."
+            "Below 150 km all finite fits are shown. Below 80 km only density is fitted."
         } else {
             "White: missing or rejected fit."
         },
@@ -224,6 +231,7 @@ fn fill(
     nt: usize,
     edges: &[f64],
     altitude_axis: bool,
+    low_beata: bool,
     grids: &mut [Vec<f64>],
 ) -> Result<()> {
     let h = hdf5::File::open(path)?;
@@ -239,20 +247,22 @@ fn fill(
     }
     for (r, pair) in edges.windows(2).enumerate() {
         let center = (pair[0] + pair[1]) * 0.5;
-        let height = if altitude_axis {
+        let height = if altitude_axis || low_beata {
             center
         } else {
             ray_height(center, elevation.to_radians())
         };
         let index = r * nt + slot;
-        let Some(i) = altitude.iter().position(|z| match *z {
-            55. | 65. | 75. | 85. | 95. | 105. | 115. | 125. | 135. if !altitude_axis => {
-                (z - 5. ..(z + 5.).min(137.5)).contains(&height)
+        let Some(i) = altitude.iter().position(|z| {
+            if low_beata {
+                return (pair[0]..pair[1]).contains(z);
             }
-            80. => (80. ..90.).contains(&height),
-            100. => (90. ..112.5).contains(&height),
-            750. if altitude_axis => (737.5..*edges.last().unwrap()).contains(&height),
-            _ => (z - 12.5..z + 12.5).contains(&height),
+            match *z {
+                80. => (80. ..90.).contains(&height),
+                100. => (90. ..112.5).contains(&height),
+                750. if altitude_axis => (737.5..*edges.last().unwrap()).contains(&height),
+                _ => (z - 12.5..z + 12.5).contains(&height),
+            }
         }) else {
             continue;
         };

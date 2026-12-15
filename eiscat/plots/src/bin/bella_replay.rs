@@ -144,23 +144,23 @@ fn main() -> Result<()> {
     let experiment = std::env::var("EISCAT_REPLAY_EXPERIMENT").unwrap_or_else(|_| "BELLA".into());
     let date = std::env::var("EISCAT_REPLAY_DATE").unwrap_or_else(|_| "2026-12-04".into());
     let beata = experiment == "BEATA";
-    let low_beata = beata
-        && fs::read_dir(root.join("60"))?
+    let low_altitudes = if beata {
+        fs::read_dir(root.join("60"))?
             .filter_map(|entry| entry.ok())
             .find(|entry| entry.path().extension() == Some("h5".as_ref()))
-            .map(|entry| -> Result<bool> {
+            .map(|entry| -> Result<Vec<f64>> {
                 Ok(hdf5::File::open(entry.path())?
-                    .attr_names()?
-                    .iter()
-                    .any(|name| name == "beata_density_only_below_80_km"))
+                    .dataset("altitude_km")?
+                    .read_raw()?)
             })
             .transpose()?
-            .unwrap_or(false);
-    let heights: Vec<_> = if low_beata {
-        (5..=13)
-            .map(|i| 10. * i as f64)
-            .chain((0..=19).map(|i| 137.5 + 25. * i as f64))
-            .collect()
+            .filter(|altitudes| altitudes.contains(&55.))
+    } else {
+        None
+    };
+    let low_beata = low_altitudes.is_some();
+    let heights: Vec<_> = if let Some(altitudes) = low_altitudes {
+        eiscat_plots::beata_altitude_edges(&altitudes)
     } else if beata {
         (0..=19).map(|i| 137.5 + 25. * i as f64).collect()
     } else {
