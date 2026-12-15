@@ -2,12 +2,6 @@ use anyhow::{ensure, Context, Result};
 use rustplotlib::*;
 use std::{fs, path::Path, time::UNIX_EPOCH};
 
-const FIELDS: [&str; 4] = [
-    "electron_density_m3",
-    "electron_temperature_k",
-    "ion_temperature_k",
-    "spectral_velocity_m_s",
-];
 const LABELS: [&str; 4] = [
     r"$\log_{10} N_e$ (m$^{-3}$)",
     r"$T_e$ (K)",
@@ -49,14 +43,12 @@ fn windows(root: &Path, cadence: usize, heights: &[f64]) -> Result<Vec<ResultWin
         let minute = tag / 10000 * 60 + tag / 100 % 100;
         let altitude = read("altitude_km")?;
         let mut values = vec![[f64::NAN; 4]; heights.len() - 1];
-        for (field, key) in FIELDS.iter().enumerate() {
-            for (&height, val) in altitude.iter().zip(read(key)?) {
-                if let Some(row) = heights
-                    .windows(2)
-                    .position(|p| (p[0]..p[1]).contains(&height))
-                {
-                    values[row][field] = if field == 0 { val.log10() } else { val };
-                }
+        for (&height, estimate) in altitude.iter().zip(eiscat_plots::screened_values(&h)?) {
+            if let Some(row) = heights
+                .windows(2)
+                .position(|p| (p[0]..p[1]).contains(&height))
+            {
+                values[row] = estimate;
             }
         }
         let transmit_power_kw = if h

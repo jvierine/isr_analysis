@@ -106,37 +106,25 @@ fn main() -> Result<()> {
     }
     let panel_count = fields.len();
     figure.height_mm = 32. + 51. * panel_count as f64;
+    let mut grids = vec![vec![f64::NAN; nr * nt]; fields.len()];
+    for (&slot, path) in &profiles {
+        fill(
+            path,
+            &fields,
+            slot - first,
+            nt,
+            &range_edges,
+            vhf,
+            &mut grids,
+        )?;
+    }
     for (panel, (key, label, limits)) in fields.into_iter().enumerate() {
         let colors = if key == "spectral_velocity_m_s" {
             ColorMap::diverging()
         } else {
             ColorMap::storm()
         };
-        let muted = ColorMap::new(
-            (0..256)
-                .map(|i| {
-                    colors
-                        .sample(i as f64 / 255.)
-                        .map(|v| 0.20 * v as f64 / 255. + 0.80)
-                })
-                .collect(),
-        )?;
         let scale = figure.scale(Scale::new(limits, Normalization::Linear, colors)?);
-        let flagged_scale = figure.scale(Scale::new(limits, Normalization::Linear, muted)?);
-        let mut grid = vec![f64::NAN; nr * nt];
-        let mut flagged = grid.clone();
-        for (&slot, path) in &profiles {
-            fill(
-                path,
-                key,
-                slot - first,
-                nt,
-                &range_edges,
-                vhf,
-                &mut grid,
-                &mut flagged,
-            )?;
-        }
         let y = 12. + panel as f64 * 51.;
         let bottom = panel + 1 == panel_count;
         let mut axes = Axes::new(
@@ -161,10 +149,9 @@ fn main() -> Result<()> {
         p.pcolormesh(
             time_edges.clone(),
             range_edges.clone(),
-            flagged,
-            flagged_scale,
+            std::mem::take(&mut grids[panel]),
+            scale,
         )?;
-        p.pcolormesh(time_edges.clone(), range_edges.clone(), grid, scale)?;
         if vhf {
             let x = time_edges[nt];
             let dx = (x - time_edges[0]) * 0.014;
@@ -200,7 +187,7 @@ fn main() -> Result<()> {
         ));
     }
     figure.labels.push(Label::new(
-        r"Faint: uncertain fit (20\% opacity). White: missing estimate.",
+        "White: missing or rejected fit.",
         124.,
         figure.height_mm - 3.,
     ));
@@ -213,43 +200,22 @@ fn ray_height(range: f64, elevation: f64) -> f64 {
 
 fn fill(
     path: &Path,
-    key: &str,
+    fields: &[(&str, &str, [f64; 2])],
     slot: usize,
     nt: usize,
     edges: &[f64],
     altitude_axis: bool,
-    grid: &mut [f64],
-    flagged: &mut [f64],
+    grids: &mut [Vec<f64>],
 ) -> Result<()> {
     let h = hdf5::File::open(path)?;
     let read = |name: &str| h.dataset(name)?.read_raw::<f64>();
     let altitude = read("altitude_km")?;
-    let values = read(key)?;
+    let values = eiscat_plots::screened_values(&h)?;
     let elevation = read("azimuth_elevation_deg")?[1];
     if altitude_axis {
         ensure!(
             (elevation - 30.).abs() < 0.05,
             "VHF right axis assumes 30 degree elevation"
-        );
-    }
-    let field = match key {
-        "electron_density_m3" => 0,
-        "ion_temperature_k" => 1,
-        "electron_temperature_k" => 2,
-        _ => 3,
-    };
-    let mut good = Vec::new();
-    for (i, z) in altitude.iter().enumerate() {
-        let group = h.group(&format!("gates/{z}"))?;
-        let status = group.dataset("status_utf8")?.read_raw::<u8>()?;
-        let se = group
-            .dataset("conditional_standard_error_scaled_power_ti_te_v_h_he")?
-            .read_raw::<f64>()?[field];
-        good.push(
-            status == b"converged"
-                && se.is_finite()
-                && (!(field == 1 || field == 2) || *z >= 150. || se <= 0.5 * values[i])
-                && (field != 0 || se * 1e11 <= 0.5 * values[i]),
         );
     }
     for (r, pair) in edges.windows(2).enumerate() {
@@ -268,18 +234,18 @@ fn fill(
         }) else {
             continue;
         };
-        let value = if field == 0 {
-            values[i].log10()
-        } else {
-            values[i]
-        };
-        if value.is_finite() {
-            if good[i] {
-                grid[index] = value;
-            } else {
-                flagged[index] = value;
-            }
+        for (grid, (key, _, _)) in grids.iter_mut().zip(fields) {
+            grid[index] = values[i][field_index(key)];
         }
     }
     Ok(())
+}
+
+fn field_index(key: &str) -> usize {
+    match key {
+        "electron_density_m3" => 0,
+        "ion_temperature_k" => 1,
+        "electron_temperature_k" => 2,
+        _ => 3,
+    }
 }
