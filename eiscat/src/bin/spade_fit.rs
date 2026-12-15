@@ -18,6 +18,9 @@ const RADAR_HZ: f64 = 927.2e6;
 const BIN_S: f64 = 300.;
 const MIN_RECORDS: usize = 8;
 const FIELDS: usize = 10;
+const INTEGRATIONS_S: [f64; 5] = [BIN_S, 600., 1200., 2400., 3600.];
+const MIN_LAG_SCORE: f64 = 2.5;
+const RECORD_S: f64 = 12.8;
 
 fn lag_response(lag: f64, frequency: f64) -> C {
     let lag_us = (lag * 1e6).round() as i32;
@@ -208,139 +211,193 @@ fn main() -> Result<()> {
             "No MSIS inputs for {date}"
         );
         let mut data = vec![[f64::NAN; FIELDS]; ranges.len()];
+        let mut integration_s = vec![f64::NAN; ranges.len()];
+        let mut fit_record_count = vec![0_u64; ranges.len()];
+        let mut base_score = vec![f64::NAN; ranges.len()];
+        let mut windows = vec![(BIN_S, rows)];
+        for duration in INTEGRATIONS_S.into_iter().skip(1) {
+            let start = center_time - duration / 2.;
+            let end = center_time + duration / 2.;
+            let first = records.partition_point(|r| r.time < start);
+            let last = records.partition_point(|r| r.time < end);
+            let window = &records[first..last];
+            if window.len() as f64 * RECORD_S >= 0.8 * duration
+                && window[0].time - start <= 2. * RECORD_S
+                && end - window[window.len() - 1].time <= 2. * RECORD_S
+                && window
+                    .windows(2)
+                    .all(|pair| pair[1].time - pair[0].time <= 3. * RECORD_S)
+            {
+                windows.push((duration, window));
+            }
+        }
         for (g, &r) in ranges.iter().enumerate() {
             if excluded[g] != 0 {
                 continue;
             }
-            let mut products = vec![];
-            let mut terms = vec![];
-            let mut shortest_score = f64::NAN;
-            let mut scale = 0_f64;
-            for (l, response) in kernels.iter().enumerate() {
-                let mut values: Vec<_> = rows
-                    .iter()
-                    .filter_map(|row| {
-                        let i = g * lags.len() + l;
-                        let denominator = row.noise * (row.power / 1e6);
-                        let z = C::new(row.real[i] as f64, row.imag[i] as f64) / denominator;
-                        (z.re.is_finite() && z.im.is_finite()).then_some(z)
-                    })
-                    .collect();
-                if values.len() < MIN_RECORDS {
-                    continue;
-                }
-                // Exclude extreme single-dump departures before estimating the lag errors.
-                values.sort_by(|a, b| a.norm_sqr().total_cmp(&b.norm_sqr()));
-                let limit = values[values.len() / 2].norm() * 12.;
-                values.retain(|x| x.norm() <= limit);
-                if values.len() < MIN_RECORDS {
-                    continue;
-                }
-                let count = values.len() as f64;
-                let mean = values.iter().sum::<C>() / count;
-                let var = values.iter().fold([0., 0.], |[a, b], z| {
-                    [a + (z.re - mean.re).powi(2), b + (z.im - mean.im).powi(2)]
-                });
-                let sigma = var.map(|v| (v / (count * (count - 1.))).sqrt().max(1e-12));
-                if products.is_empty() {
-                    shortest_score = mean.re / sigma[0];
-                }
-                scale = scale.max(mean.norm());
-                terms.push(Term {
-                    measurement: products.len(),
-                    reuse: None,
-                    kernel: response.clone(),
-                });
-                products.push(Product {
-                    value: [mean.re, mean.im],
-                    sigma,
-                });
-            }
-            if products.len() < 5 || scale <= 0. || shortest_score < 2.5 {
-                continue;
-            }
-            data[g][9] = shortest_score;
-            for p in &mut products {
-                for x in p.value.iter_mut().chain(p.sigma.iter_mut()) {
-                    *x /= scale;
-                }
-            }
-            let mut theory = field[g].clone();
-            let mut temperature = if r < 150. { 400. } else { 1100. };
-            if let (Some(model), Some(a)) = (&msis, flux) {
-                if r < 300. {
-                    let input = rmsis::Input::consistent(
-                        date.ordinal() as i32,
-                        center_time.rem_euclid(86400.),
-                        r,
-                        69.586,
-                        19.227,
-                        a[0],
-                        a[1],
-                        rmsis::MagneticActivity::Daily { ap: a[2] },
-                    );
-                    let neutral = model.gtd7::<f64>(&input);
-                    let collision_rate = 1.63e-16 * neutral.atomic_oxygen
-                        + 2.99e-16 * neutral.molecular_nitrogen
-                        + 4.28e-16 * neutral.molecular_oxygen;
-                    Arc::make_mut(&mut theory).set_ion_neutral_collision_rate(collision_rate)?;
-                    if r < 150. {
-                        temperature = neutral.temperature.max(150.);
+            let mut fit_window =
+                |rows: &[Record], duration: f64, base_score: &mut f64| -> Result<bool> {
+                    let mut products = vec![];
+                    let mut terms = vec![];
+                    let mut shortest_score = f64::NAN;
+                    let mut scale = 0_f64;
+                    for (l, response) in kernels.iter().enumerate() {
+                        let mut values: Vec<_> = rows
+                            .iter()
+                            .filter_map(|row| {
+                                let i = g * lags.len() + l;
+                                let denominator = row.noise * (row.power / 1e6);
+                                let z =
+                                    C::new(row.real[i] as f64, row.imag[i] as f64) / denominator;
+                                (z.re.is_finite() && z.im.is_finite()).then_some(z)
+                            })
+                            .collect();
+                        if values.len() < MIN_RECORDS {
+                            continue;
+                        }
+                        // Exclude extreme single-dump departures before estimating the lag errors.
+                        values.sort_by(|a, b| a.norm_sqr().total_cmp(&b.norm_sqr()));
+                        let limit = values[values.len() / 2].norm() * 12.;
+                        values.retain(|x| x.norm() <= limit);
+                        if values.len() < MIN_RECORDS {
+                            continue;
+                        }
+                        let count = values.len() as f64;
+                        let mean = values.iter().sum::<C>() / count;
+                        let var = values.iter().fold([0., 0.], |[a, b], z| {
+                            [a + (z.re - mean.re).powi(2), b + (z.im - mean.im).powi(2)]
+                        });
+                        let sigma = var.map(|v| (v / (count * (count - 1.))).sqrt().max(1e-12));
+                        if l == 0 {
+                            shortest_score = mean.re / sigma[0];
+                        }
+                        scale = scale.max(mean.norm());
+                        terms.push(Term {
+                            measurement: products.len(),
+                            reuse: None,
+                            kernel: response.clone(),
+                        });
+                        products.push(Product {
+                            value: [mean.re, mean.im],
+                            sigma,
+                        });
                     }
+                    if duration == BIN_S {
+                        *base_score = shortest_score;
+                    }
+                    if products.len() < 5 || scale <= 0. || !(shortest_score >= MIN_LAG_SCORE) {
+                        return Ok(false);
+                    }
+
+                    for p in &mut products {
+                        for x in p.value.iter_mut().chain(p.sigma.iter_mut()) {
+                            *x /= scale;
+                        }
+                    }
+                    let mut theory = field[g].clone();
+                    let mut temperature = if r < 150. { 400. } else { 1100. };
+                    if let (Some(model), Some(a)) = (&msis, flux) {
+                        if r < 300. {
+                            let input = rmsis::Input::consistent(
+                                date.ordinal() as i32,
+                                center_time.rem_euclid(86400.),
+                                r,
+                                69.586,
+                                19.227,
+                                a[0],
+                                a[1],
+                                rmsis::MagneticActivity::Daily { ap: a[2] },
+                            );
+                            let neutral = model.gtd7::<f64>(&input);
+                            let collision_rate = 1.63e-16 * neutral.atomic_oxygen
+                                + 2.99e-16 * neutral.molecular_nitrogen
+                                + 4.28e-16 * neutral.molecular_oxygen;
+                            Arc::make_mut(&mut theory)
+                                .set_ion_neutral_collision_rate(collision_rate)?;
+                            if r < 150. {
+                                temperature = neutral.temperature.max(150.);
+                            }
+                        }
+                    }
+                    let pair_count = products.len();
+                    let problem = Problem {
+                        coordinate_priors: vec![],
+                        frequency_hz: frequency.clone(),
+                        radar_frequency_hz: RADAR_HZ,
+                        shape_density_m3: 1e11,
+                        knot_count: 1,
+                        background_basis: vec![C::default(); pair_count],
+                        background_sigma: 1.,
+                        products,
+                        cells: vec![Cell {
+                            theory,
+                            shape_density_m3: Some(1e11),
+                            density_calibration: None,
+                            knot_weights: vec![(0, 1.)],
+                            h_knot_weights: None,
+                            composition: None,
+                            terms,
+                        }],
+                    };
+                    let seed = Node {
+                        power_adu2: 1.,
+                        ti_k: temperature,
+                        te_k: if r < 150. { temperature } else { 1600. },
+                        velocity_m_s: 0.,
+                        h_fraction: 0.,
+                        he_fraction: 0.,
+                        o_fraction: 1.,
+                    };
+                    let fit = problem.solve_with_temperature_constraint(
+                        &[seed],
+                        40,
+                        &[(4, 0.), (5, 0.)],
+                        0.005,
+                        r < 150.,
+                    )?;
+                    let p = &fit.nodes[0];
+                    let chi = fit.reduced_chi_square;
+                    if duration == BIN_S {
+                        data[g][4] = chi;
+                        data[g][9] = shortest_score;
+                    }
+                    if !chi.is_finite()
+                        || chi > 8.
+                        || fit.active_bounds.iter().any(|&i| i < 4)
+                        || (duration > BIN_S
+                            && !matches!(fit.status.as_str(), "converged" | "converged_small_step"))
+                    {
+                        return Ok(false);
+                    }
+                    data[g][4] = chi;
+                    data[g][9] = shortest_score;
+                    let gain = scale * (r / 300.).powi(2);
+                    data[g][..4].copy_from_slice(&[
+                        p.power_adu2 * gain,
+                        p.te_k,
+                        p.ti_k,
+                        p.velocity_m_s,
+                    ]);
+                    let se = &fit.conditional_standard_error;
+                    if se.len() >= 4 {
+                        data[g][5..9].copy_from_slice(&[
+                            se[0].unwrap_or(f64::NAN) * gain,
+                            se[2].unwrap_or(f64::NAN),
+                            se[1].unwrap_or(f64::NAN),
+                            se[3].unwrap_or(f64::NAN),
+                        ]);
+                    }
+                    Ok(true)
+                };
+            for &(duration, window) in &windows {
+                if duration > BIN_S && !(base_score[g] >= MIN_LAG_SCORE) {
+                    break;
                 }
-            }
-            let pair_count = products.len();
-            let problem = Problem {
-                coordinate_priors: vec![],
-                frequency_hz: frequency.clone(),
-                radar_frequency_hz: RADAR_HZ,
-                shape_density_m3: 1e11,
-                knot_count: 1,
-                background_basis: vec![C::default(); pair_count],
-                background_sigma: 1.,
-                products,
-                cells: vec![Cell {
-                    theory,
-                    shape_density_m3: Some(1e11),
-                    density_calibration: None,
-                    knot_weights: vec![(0, 1.)],
-                    h_knot_weights: None,
-                    composition: None,
-                    terms,
-                }],
-            };
-            let seed = Node {
-                power_adu2: 1.,
-                ti_k: temperature,
-                te_k: if r < 150. { temperature } else { 1600. },
-                velocity_m_s: 0.,
-                h_fraction: 0.,
-                he_fraction: 0.,
-                o_fraction: 1.,
-            };
-            let fit = problem.solve_with_temperature_constraint(
-                &[seed],
-                40,
-                &[(4, 0.), (5, 0.)],
-                0.005,
-                r < 150.,
-            )?;
-            let p = &fit.nodes[0];
-            let chi = fit.reduced_chi_square;
-            data[g][4] = chi;
-            if !chi.is_finite() || chi > 8. || fit.active_bounds.iter().any(|&i| i < 4) {
-                continue;
-            }
-            let gain = scale * (r / 300.).powi(2);
-            data[g][..4].copy_from_slice(&[p.power_adu2 * gain, p.te_k, p.ti_k, p.velocity_m_s]);
-            let se = &fit.conditional_standard_error;
-            if se.len() >= 4 {
-                data[g][5..9].copy_from_slice(&[
-                    se[0].unwrap_or(f64::NAN) * gain,
-                    se[2].unwrap_or(f64::NAN),
-                    se[1].unwrap_or(f64::NAN),
-                    se[3].unwrap_or(f64::NAN),
-                ]);
+                if fit_window(window, duration, &mut base_score[g])? {
+                    integration_s[g] = duration;
+                    fit_record_count[g] = window.len() as u64;
+                    break;
+                }
             }
         }
         let file = File::create(output.join(format!("window-{k:04}.h5")))?;
@@ -367,6 +424,15 @@ fn main() -> Result<()> {
         file.new_dataset_builder()
             .with_data(&excluded)
             .create("stationary_artifact_excluded")?;
+        file.new_dataset_builder()
+            .with_data(&integration_s)
+            .create("fit_integration_s")?;
+        file.new_dataset_builder()
+            .with_data(&fit_record_count)
+            .create("fit_record_count")?;
+        file.new_dataset_builder()
+            .with_data(&base_score)
+            .create("base_shortest_lag_score")?;
         for (i, key) in [
             "relative_density",
             "te_k",

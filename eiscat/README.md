@@ -231,3 +231,11 @@ below 150 km. Its density proxy includes transmit-power and range
 corrections. Absolute density requires receiver calibration. The
 reported uncertainties are conditional on the model and the
 per-lag weights. Gates that fail the signal or fit checks are NaN.
+
+SPADE fits use adaptive time integration by default. A missing five-minute
+gate with a shortest-lag score of at least 2.5 is refit with centered 10,
+20, 40, and 60 minute integrations. The first converged fit passing the
+fit-quality checks is used. Wider windows require continuous record
+coverage. Each gate stores its integration duration and record count.
+The stacked plot accepts the decoded HDF5 file after the maximum range
+argument to display radar diagnostics.
