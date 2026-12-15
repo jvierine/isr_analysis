@@ -139,44 +139,94 @@ struct Decode {
     power: f64,
     background: f64,
     lag: Vec<C>,
-    hybrid: Vec<C>,
+    hybrid: Vec<[C; 2]>,
+    hybrid_reference: [C; 2],
 }
-fn coherent_lag(voltage: &[C], codes: &[[bool; BAUDS]; CODES], range: usize) -> C {
-    const WINDOW: usize = 6;
+fn coherent_lag(
+    voltage: &[C],
+    codes: &[[bool; BAUDS]; CODES],
+    range: usize,
+    blank: &[bool],
+    cross_baud_only: bool,
+) -> [C; 2] {
+    const WINDOWS: [usize; 2] = [3, 6];
     let n = RX_END - RX_BEG;
-    let mut sum = C::default();
-    let mut count = 0;
+    let mut sums = [C::default(); 2];
+    let mut counts = [0; 2];
+    let first = (RX_BEG.saturating_sub(range)).max(18).div_ceil(2) * 2;
+    let end = (RX_END - range).min(18 + BAUDS * BAUD);
     for (pulse, row) in voltage.chunks_exact(n).enumerate() {
         let code = &codes[pulse % CODES];
-        let mut ring = [C::default(); WINDOW];
+        let mut ring = [C::default(); 6];
+        let mut windows = [C::default(); 2];
+        let mut history = [C::default(); 7];
         let mut index = 0;
-        let mut window = C::default();
-        for tx in (18..18 + BAUDS * BAUD).step_by(2) {
-            let t = range + tx;
-            if t < RX_BEG || t >= RX_END {
+        for tx in (first..end).step_by(2) {
+            if blank[range + tx] {
+                index = 0;
+                ring.fill(C::default());
+                windows.fill(C::default());
                 continue;
             }
-            let slot = index % WINDOW;
-            let previous = window;
-            let x = row[t - RX_BEG];
+            let x = row[range + tx - RX_BEG];
             let corrected = if code[(tx - 18) / BAUD] { -x } else { x };
-            window += corrected - ring[slot];
-            ring[slot] = corrected;
-            if index >= WINDOW {
-                sum += window * previous.conj();
-                count += 1;
+            history[index % 7] = corrected;
+            for (j, width) in WINDOWS.into_iter().enumerate() {
+                let previous = windows[j];
+                windows[j] += corrected - ring[(index + 6 - width) % 6];
+                if index >= width {
+                    let mut product = windows[j] * previous.conj();
+                    if cross_baud_only {
+                        // Terms within the same transmitted baud have unit code
+                        // weight, including all samples shared by the windows.
+                        // Remove them to retain only the phase-coded covariance.
+                        let start = index - width;
+                        let mut older = [C::default(); 3];
+                        let mut newer = older;
+                        let baud_offset = (tx - 18) / 2 - width;
+                        for k in 0..=width {
+                            let baud = (baud_offset + k) / 3 - baud_offset / 3;
+                            let sample = history[(start + k) % 7];
+                            if k < width {
+                                older[baud] += sample;
+                            }
+                            if k > 0 {
+                                newer[baud] += sample;
+                            }
+                        }
+                        product -= newer
+                            .into_iter()
+                            .zip(older)
+                            .map(|(a, b)| a * b.conj())
+                            .sum::<C>();
+                    }
+                    sums[j] += product;
+                    counts[j] += 1;
+                }
             }
+            ring[index % 6] = corrected;
             index += 1;
         }
     }
-    if count > 0 {
-        sum / (count * WINDOW) as f32
-    } else {
-        C::new(f32::NAN, f32::NAN)
-    }
+    std::array::from_fn(|j| {
+        if counts[j] > 0 {
+            sums[j] / (counts[j] * WINDOWS[j]) as f32
+        } else {
+            C::new(f32::NAN, f32::NAN)
+        }
+    })
 }
 
-fn decode(path: &Path, taps: &[f32], gates: &[Gate], hybrid: bool) -> Result<Decode> {
+fn decode(
+    path: &Path,
+    taps: &[f32],
+    gates: &[Gate],
+    lags: &[usize],
+    hybrid: bool,
+    remove_repeat_mean: bool,
+    blank: &[bool],
+    cross_baud_only: bool,
+) -> Result<Decode> {
     let mut bytes = vec![];
     BzDecoder::new(fs::File::open(path)?).read_to_end(&mut bytes)?;
     let dump = mat4::parse(&bytes)?;
@@ -186,12 +236,13 @@ fn decode(path: &Path, taps: &[f32], gates: &[Gate], hybrid: bool) -> Result<Dec
         time: p[10],
         power: p[7],
         background: f64::NAN,
-        lag: vec![C::new(f32::NAN, f32::NAN); gates.len() * LAGS.len()],
+        lag: vec![C::new(f32::NAN, f32::NAN); gates.len() * lags.len()],
         hybrid: if hybrid {
-            vec![C::new(f32::NAN, f32::NAN); gates.len()]
+            vec![[C::new(f32::NAN, f32::NAN); 2]; gates.len()]
         } else {
             vec![]
         },
+        hybrid_reference: [C::new(f32::NAN, f32::NAN); 2],
     };
     if p[7] <= 0. {
         return Ok(result);
@@ -228,26 +279,58 @@ fn decode(path: &Path, taps: &[f32], gates: &[Gate], hybrid: bool) -> Result<Dec
         .map(|v| f64::from(v.norm_sqr()))
         .sum::<f64>()
         / (CODES * REPEATS * 150) as f64;
+    if remove_repeat_mean {
+        // Correct the variance loss from fitting a mean to five repeats.
+        // The correction assumes independent plasma fluctuations across repeats.
+        let correction = (REPEATS as f32 / (REPEATS - 1) as f32).sqrt();
+        for code in 0..CODES {
+            for sample in 0..n {
+                let mean = (0..REPEATS)
+                    .map(|repeat| voltage[(repeat * CODES + code) * n + sample])
+                    .sum::<C>()
+                    / REPEATS as f32;
+                for repeat in 0..REPEATS {
+                    let value = &mut voltage[(repeat * CODES + code) * n + sample];
+                    *value = (*value - mean) * correction;
+                }
+            }
+        }
+    }
     if hybrid {
         // The overlapping windows share samples. Estimate their noise covariance
         // from identical code-corrected windows at far range.
-        let reference = (2800..3000)
-            .step_by(20)
-            .map(|r| coherent_lag(&voltage, &code, r))
-            .sum::<C>()
-            / 10.;
+        let mut reference = [C::default(); 2];
+        for r in (2700..2800).step_by(10) {
+            for (a, b) in
+                reference
+                    .iter_mut()
+                    .zip(coherent_lag(&voltage, &code, r, blank, cross_baud_only))
+            {
+                *a += b / 10.;
+            }
+        }
+        result.hybrid_reference = reference;
         for (gate, value) in gates.iter().zip(&mut result.hybrid) {
-            let mut sum = C::default();
+            if gate.hi < 267 {
+                continue;
+            }
+            let stride = (gate.hi - gate.lo).div_ceil(5);
+            let mut sum = [C::default(); 2];
             let mut count = 0;
-            for r in (gate.lo..gate.hi).step_by(5) {
-                sum += coherent_lag(&voltage, &code, r);
+            for r in (gate.lo + stride / 2..gate.hi).step_by(stride) {
+                for (a, b) in
+                    sum.iter_mut()
+                        .zip(coherent_lag(&voltage, &code, r, blank, cross_baud_only))
+                {
+                    *a += b;
+                }
                 count += 1;
             }
-            *value = sum / count as f32 - reference;
+            *value = std::array::from_fn(|j| sum[j] / count as f32 - reference[j]);
         }
     }
     let mut y = vec![C::default(); CODES * n];
-    for (l, &lag) in LAGS.iter().enumerate() {
+    for (l, &lag) in lags.iter().enumerate() {
         y.fill(C::default());
         for (pulse, row) in voltage.chunks_exact(n).enumerate() {
             let rank = index[pulse % CODES];
@@ -279,6 +362,9 @@ fn decode(path: &Path, taps: &[f32], gates: &[Gate], hybrid: bool) -> Result<Dec
                     if a == b || t < RX_BEG || t + lag >= RX_END {
                         continue;
                     }
+                    if blank[t] || blank[t + lag] {
+                        continue;
+                    }
                     let mask = masks[a] ^ masks[b];
                     let sign = if signs[a] ^ signs[b] { -1. } else { 1. };
                     sum += sign * y[mask * n + t - RX_BEG];
@@ -286,7 +372,7 @@ fn decode(path: &Path, taps: &[f32], gates: &[Gate], hybrid: bool) -> Result<Dec
                 }
             }
             if pairs > 0 {
-                result.lag[g * LAGS.len() + l] = sum / (pairs * CODES * REPEATS) as f32;
+                result.lag[g * lags.len() + l] = sum / (pairs * CODES * REPEATS) as f32;
             }
         }
     }
@@ -314,7 +400,41 @@ fn main() -> Result<()> {
     let km = 299_792_458. * STEP as f64 / 2e9;
     let taps = impulse_response();
     let hybrid = std::env::var_os("SPADE_COHERENT_TRIAL").is_some();
+    let remove_repeat_mean = std::env::var_os("SPADE_REMOVE_REPEAT_MEAN").is_some();
+    let cross_baud_only = std::env::var_os("SPADE_CROSS_BAUD_ONLY").is_some();
+    let mut blank = vec![false; RX_END];
+    if let Ok(intervals) = std::env::var("SPADE_RECEIVER_MASK_US") {
+        for interval in intervals.split(',') {
+            let (lo, hi) = interval
+                .split_once(':')
+                .context("Expected LO:HI in microseconds")?;
+            let lo: usize = lo.parse()?;
+            let hi: usize = hi.parse()?;
+            ensure!(lo < hi);
+            for (sample, masked) in blank.iter_mut().enumerate() {
+                let t = sample * STEP + 2;
+                *masked |= (lo..hi).contains(&t);
+            }
+        }
+    }
+    let lags = if hybrid { &LAGS[..1] } else { &LAGS[..] };
     let out = File::create_excl(&args[1])?;
+    out.new_attr::<u8>()
+        .create("repeat_mean_removed")?
+        .write_scalar(&u8::from(remove_repeat_mean))?;
+    out.new_attr::<u8>()
+        .create("cross_baud_only")?
+        .write_scalar(&u8::from(cross_baud_only))?;
+    let masked_samples: Vec<_> = blank
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &masked)| masked.then_some((i * STEP + 2) as u32))
+        .collect();
+    if !masked_samples.is_empty() {
+        out.new_dataset_builder()
+            .with_data(&masked_samples)
+            .create("masked_receiver_sample_us")?;
+    }
     out.new_dataset_builder()
         .with_data(
             &gates
@@ -332,12 +452,29 @@ fn main() -> Result<()> {
         )
         .create("gate_width_km")?;
     out.new_dataset_builder()
-        .with_data(&LAGS.map(|l| l as f64 * STEP as f64 * 1e-6))
+        .with_data(
+            &lags
+                .iter()
+                .map(|&l| l as f64 * STEP as f64 * 1e-6)
+                .collect::<Vec<_>>(),
+        )
         .create("lag_s")?;
     for (i, batch) in paths.chunks(32).enumerate() {
         let decoded: Vec<_> = batch
             .par_iter()
-            .map(|p| decode(p, &taps, &gates, hybrid).with_context(|| p.display().to_string()))
+            .map(|p| {
+                decode(
+                    p,
+                    &taps,
+                    &gates,
+                    lags,
+                    hybrid,
+                    remove_repeat_mean,
+                    &blank,
+                    cross_baud_only,
+                )
+                .with_context(|| p.display().to_string())
+            })
             .collect::<Result<_>>()?;
         let g = out.create_group(&format!("batch_{i:04}"))?;
         for (key, values) in [
@@ -359,28 +496,81 @@ fn main() -> Result<()> {
                 .flat_map(|r| r.lag.iter().map(move |v| if imag { v.im } else { v.re }))
                 .collect();
             g.new_dataset::<f32>()
-                .shape((batch.len(), gates.len(), LAGS.len()))
+                .shape((batch.len(), gates.len(), lags.len()))
                 .create(key)?
                 .write_raw(&values)?;
         }
         if hybrid {
-            for (key, imaginary) in [("hybrid_lag_real", false), ("hybrid_lag_imag", true)] {
-                let values: Vec<_> = decoded
-                    .iter()
-                    .flat_map(|r| {
-                        r.hybrid
-                            .iter()
-                            .map(move |x| if imaginary { x.im } else { x.re })
-                    })
-                    .collect();
-                g.new_dataset::<f32>()
-                    .shape((batch.len(), gates.len()))
-                    .create(key)?
-                    .write_raw(&values)?;
+            for (index, window) in [30, 60].into_iter().enumerate() {
+                for (component, imag) in [("real", false), ("imag", true)] {
+                    let values: Vec<_> = decoded
+                        .iter()
+                        .flat_map(|r| {
+                            r.hybrid
+                                .iter()
+                                .map(move |x| if imag { x[index].im } else { x[index].re })
+                        })
+                        .collect();
+                    g.new_dataset::<f32>()
+                        .shape((batch.len(), gates.len()))
+                        .create(format!("hybrid_{window}us_lag_{component}").as_str())?
+                        .write_raw(&values)?;
+                    let reference: Vec<_> = decoded
+                        .iter()
+                        .map(|r| {
+                            if imag {
+                                r.hybrid_reference[index].im
+                            } else {
+                                r.hybrid_reference[index].re
+                            }
+                        })
+                        .collect();
+                    g.new_dataset_builder()
+                        .with_data(&reference)
+                        .create(format!("hybrid_{window}us_reference_{component}").as_str())?;
+                }
             }
         }
         out.flush()?;
         eprintln!("{}/{} records", 32 * i + batch.len(), paths.len());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_match_direct_code_corrected_products() {
+        let range = 900;
+        let mut codes = [[false; BAUDS]; CODES];
+        let mut voltage = vec![C::default(); RX_END - RX_BEG];
+        let samples: Vec<_> = (0..BAUDS * 3)
+            .map(|i| C::new((i % 7) as f32, -(i as f32 % 5.)))
+            .collect();
+        for (i, &sample) in samples.iter().enumerate() {
+            let inverted = (i / 3) % 2 != 0;
+            codes[0][i / 3] = inverted;
+            voltage[range + 18 + 2 * i - RX_BEG] = if inverted { -sample } else { sample };
+        }
+        let blank = vec![false; RX_END];
+        for cross_baud_only in [false, true] {
+            let result = coherent_lag(&voltage, &codes, range, &blank, cross_baud_only);
+            for (j, width) in [3, 6].into_iter().enumerate() {
+                let mut sum = C::default();
+                for start in 0..samples.len() - width {
+                    for x in start + 1..=start + width {
+                        for y in start..start + width {
+                            if !cross_baud_only || x / 3 != y / 3 {
+                                sum += samples[x] * samples[y].conj();
+                            }
+                        }
+                    }
+                }
+                let expected = sum / ((samples.len() - width) * width) as f32;
+                assert!((result[j] - expected).norm() < 1e-4);
+            }
+        }
+    }
 }

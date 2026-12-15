@@ -239,3 +239,21 @@ own signal and fit-quality checks. Wider windows require continuous
 coverage. Each gate stores its integration duration and record count.
 The stacked plot accepts the decoded HDF5 file after the maximum range
 argument to display radar diagnostics.
+
+### SPADE coherent topside trial
+
+`SPADE_COHERENT_TRIAL=1 spade_ac RAW OUTPUT.h5` compares the
+conventional 10 µs alternating-code lag with 30 and 60 µs sliding
+windows at the same lag. Samples are corrected with the measured
+transmit code before summation. Both windows are evaluated in the same
+voltage pass, and their covariances are referenced to the same
+far-range delay interval. Use `spade_window_trial` to make the
+paired comparison over 10-minute integrations. Its far-range score
+distribution is an empirical control, not a false-alarm probability.
+
+Optional diagnostic controls are `SPADE_REMOVE_REPEAT_MEAN` for
+pulse-code-synchronous voltage, `SPADE_RECEIVER_MASK_US` for comma-separated
+`LO:HI` fast-time intervals, and `SPADE_CROSS_BAUD_ONLY` to remove
+correlation products whose samples share a transmitted baud. These
+affect the observed covariance and must be included in any subsequent
+receiver and range response used to fit plasma parameters.
