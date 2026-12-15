@@ -139,8 +139,44 @@ struct Decode {
     power: f64,
     background: f64,
     lag: Vec<C>,
+    hybrid: Vec<C>,
 }
-fn decode(path: &Path, taps: &[f32], gates: &[Gate]) -> Result<Decode> {
+fn coherent_lag(voltage: &[C], codes: &[[bool; BAUDS]; CODES], range: usize) -> C {
+    const WINDOW: usize = 6;
+    let n = RX_END - RX_BEG;
+    let mut sum = C::default();
+    let mut count = 0;
+    for (pulse, row) in voltage.chunks_exact(n).enumerate() {
+        let code = &codes[pulse % CODES];
+        let mut ring = [C::default(); WINDOW];
+        let mut index = 0;
+        let mut window = C::default();
+        for tx in (18..18 + BAUDS * BAUD).step_by(2) {
+            let t = range + tx;
+            if t < RX_BEG || t >= RX_END {
+                continue;
+            }
+            let slot = index % WINDOW;
+            let previous = window;
+            let x = row[t - RX_BEG];
+            let corrected = if code[(tx - 18) / BAUD] { -x } else { x };
+            window += corrected - ring[slot];
+            ring[slot] = corrected;
+            if index >= WINDOW {
+                sum += window * previous.conj();
+                count += 1;
+            }
+            index += 1;
+        }
+    }
+    if count > 0 {
+        sum / (count * WINDOW) as f32
+    } else {
+        C::new(f32::NAN, f32::NAN)
+    }
+}
+
+fn decode(path: &Path, taps: &[f32], gates: &[Gate], hybrid: bool) -> Result<Decode> {
     let mut bytes = vec![];
     BzDecoder::new(fs::File::open(path)?).read_to_end(&mut bytes)?;
     let dump = mat4::parse(&bytes)?;
@@ -151,6 +187,11 @@ fn decode(path: &Path, taps: &[f32], gates: &[Gate]) -> Result<Decode> {
         power: p[7],
         background: f64::NAN,
         lag: vec![C::new(f32::NAN, f32::NAN); gates.len() * LAGS.len()],
+        hybrid: if hybrid {
+            vec![C::new(f32::NAN, f32::NAN); gates.len()]
+        } else {
+            vec![]
+        },
     };
     if p[7] <= 0. {
         return Ok(result);
@@ -187,6 +228,24 @@ fn decode(path: &Path, taps: &[f32], gates: &[Gate]) -> Result<Decode> {
         .map(|v| f64::from(v.norm_sqr()))
         .sum::<f64>()
         / (CODES * REPEATS * 150) as f64;
+    if hybrid {
+        // The overlapping windows share samples. Estimate their noise covariance
+        // from identical code-corrected windows at far range.
+        let reference = (2800..3000)
+            .step_by(20)
+            .map(|r| coherent_lag(&voltage, &code, r))
+            .sum::<C>()
+            / 10.;
+        for (gate, value) in gates.iter().zip(&mut result.hybrid) {
+            let mut sum = C::default();
+            let mut count = 0;
+            for r in (gate.lo..gate.hi).step_by(5) {
+                sum += coherent_lag(&voltage, &code, r);
+                count += 1;
+            }
+            *value = sum / count as f32 - reference;
+        }
+    }
     let mut y = vec![C::default(); CODES * n];
     for (l, &lag) in LAGS.iter().enumerate() {
         y.fill(C::default());
@@ -254,6 +313,7 @@ fn main() -> Result<()> {
     let gates = gates();
     let km = 299_792_458. * STEP as f64 / 2e9;
     let taps = impulse_response();
+    let hybrid = std::env::var_os("SPADE_COHERENT_TRIAL").is_some();
     let out = File::create_excl(&args[1])?;
     out.new_dataset_builder()
         .with_data(
@@ -277,7 +337,7 @@ fn main() -> Result<()> {
     for (i, batch) in paths.chunks(32).enumerate() {
         let decoded: Vec<_> = batch
             .par_iter()
-            .map(|p| decode(p, &taps, &gates).with_context(|| p.display().to_string()))
+            .map(|p| decode(p, &taps, &gates, hybrid).with_context(|| p.display().to_string()))
             .collect::<Result<_>>()?;
         let g = out.create_group(&format!("batch_{i:04}"))?;
         for (key, values) in [
@@ -302,6 +362,22 @@ fn main() -> Result<()> {
                 .shape((batch.len(), gates.len(), LAGS.len()))
                 .create(key)?
                 .write_raw(&values)?;
+        }
+        if hybrid {
+            for (key, imaginary) in [("hybrid_lag_real", false), ("hybrid_lag_imag", true)] {
+                let values: Vec<_> = decoded
+                    .iter()
+                    .flat_map(|r| {
+                        r.hybrid
+                            .iter()
+                            .map(move |x| if imaginary { x.im } else { x.re })
+                    })
+                    .collect();
+                g.new_dataset::<f32>()
+                    .shape((batch.len(), gates.len()))
+                    .create(key)?
+                    .write_raw(&values)?;
+            }
         }
         out.flush()?;
         eprintln!("{}/{} records", 32 * i + batch.len(), paths.len());

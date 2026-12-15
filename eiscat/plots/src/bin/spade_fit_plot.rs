@@ -9,8 +9,8 @@ const KEYS: [&str; 4] = ["relative_density", "te_k", "ti_k", "vi_m_s"];
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     ensure!(
-        (3..=5).contains(&args.len()),
-        "spade_fit_plot WINDOW_DIR OUTPUT.png UTC_LABEL [MAX_RANGE_KM] [DECODED.h5]"
+        (3..=6).contains(&args.len()),
+        "spade_fit_plot WINDOW_DIR OUTPUT.png UTC_LABEL [MAX_RANGE_KM] [DIAGNOSTICS.h5] [DENSITY_CALIBRATION.h5]"
     );
     let top = args
         .get(3)
@@ -32,6 +32,7 @@ fn main() -> Result<()> {
     let step = first.attr("utc_end_unix_s")?.read_scalar::<f64>()? - start;
     let bins = ((end - start) / step).round() as usize;
     let ranges = first.dataset("slant_range_km")?.read_raw::<f64>()?;
+    let calibration = args.get(5).map(File::open).transpose()?;
     let widths = first.dataset("gate_width_km")?.read_raw::<f64>()?;
     let mut grid = vec![vec![f64::NAN; bins * ranges.len()]; KEYS.len()];
     for p in &paths {
@@ -45,6 +46,31 @@ fn main() -> Result<()> {
                     value = value.log10();
                 }
                 grid[i][j * bins + bin] = value;
+            }
+        }
+    }
+    if let Some(file) = &calibration {
+        let density = file.dataset("ne_m3")?;
+        ensure!(density.shape() == [bins, ranges.len()]);
+        ensure!(file.dataset("slant_range_km")?.read_raw::<f64>()? == ranges);
+        let times = file.dataset("utc_unix_bounds")?.read_raw::<[f64; 2]>()?;
+        ensure!(times
+            .iter()
+            .enumerate()
+            .all(|(i, t)| t[0] == start + i as f64 * step && t[1] == t[0] + step));
+        for (bin, row) in density
+            .read_raw::<f64>()?
+            .chunks_exact(ranges.len())
+            .enumerate()
+        {
+            for (j, &value) in row.iter().enumerate() {
+                if !value.is_finite() {
+                    for panel in &mut grid {
+                        panel[j * bins + bin] = f64::NAN;
+                    }
+                } else {
+                    grid[0][j * bins + bin] = value.log10();
+                }
             }
         }
     }
@@ -66,9 +92,22 @@ fn main() -> Result<()> {
     });
     figure.height_mm = 251.;
     figure.labels.push(Label::new(&args[2], 110., 7.));
-    let limits = [[-2.8, -1.0], [0., 4000.], [0., 3000.], [-600., 600.]];
+    let limits = [
+        if calibration.is_some() {
+            [10., 12.]
+        } else {
+            [-2.8, -1.0]
+        },
+        [0., 4000.],
+        [0., 3000.],
+        [-600., 600.],
+    ];
     let labels = [
-        r"Relative $N_e$ ($\log_{10}$)",
+        if calibration.is_some() {
+            r"$\log_{10} N_e$ (m$^{-3}$)"
+        } else {
+            r"Relative $N_e$ ($\log_{10}$)"
+        },
         r"$T_e$ (K)",
         r"$T_i$ (K)",
         r"$v_i$ (m/s)",
