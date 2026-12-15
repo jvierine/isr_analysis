@@ -267,3 +267,10 @@ gated fit's density scale by matching positive values between 250 and 450 km.
 The signed proxy is saved in HDF5 and nonpositive values have no log colour.
 The transferred scale does not account for the coherent range response or
 establish an independent topside density calibration.
+
+For a transmitter-off control, set `SPADE_TX_OFF_CODE` to a recorded
+transmitter-on MAT dump from the same experiment and enable
+`SPADE_COHERENT_TRIAL`. The receiver voltages from the off intervals go
+through the same decoding and covariance subtraction with that captured
+code. Their reported transmit power stays zero, so the density proxy
+excludes them.

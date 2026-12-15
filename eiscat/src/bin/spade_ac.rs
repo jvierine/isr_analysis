@@ -217,6 +217,18 @@ fn coherent_lag(
     })
 }
 
+type PulseCode = [[bool; BAUDS]; CODES];
+
+fn captured_code(raw: &mat4::Array) -> PulseCode {
+    std::array::from_fn(|pulse| {
+        let start = pulse * IPP + 102;
+        std::array::from_fn(|baud| {
+            let i = start + baud * 30;
+            raw.real[i] * raw.real[start] + raw.imag[i] * raw.imag[start] < 0.
+        })
+    })
+}
+
 fn decode(
     path: &Path,
     taps: &[f32],
@@ -226,6 +238,7 @@ fn decode(
     remove_repeat_mean: bool,
     blank: &[bool],
     cross_baud_only: bool,
+    control_code: Option<&PulseCode>,
 ) -> Result<Decode> {
     let mut bytes = vec![];
     BzDecoder::new(fs::File::open(path)?).read_to_end(&mut bytes)?;
@@ -244,7 +257,8 @@ fn decode(
         },
         hybrid_reference: [C::new(f32::NAN, f32::NAN); 2],
     };
-    if p[7] <= 0. {
+    let tx_off = p[7] <= 0.;
+    if tx_off && control_code.is_none() {
         return Ok(result);
     }
     let raw = dump.get("d_raw").context("raw voltage")?;
@@ -253,13 +267,11 @@ fn decode(
         let i = pulse * IPP + t;
         C::new(raw.real[i] as f32, raw.imag[i] as f32)
     };
-    let mut code = [[false; BAUDS]; CODES];
-    for (i, row) in code.iter_mut().enumerate() {
-        let first = sample(i, 102).conj();
-        for (b, chip) in row.iter_mut().enumerate() {
-            *chip = (sample(i, 102 + b * 30) * first).re < 0.;
-        }
-    }
+    let code = if tx_off {
+        *control_code.unwrap()
+    } else {
+        captured_code(raw)
+    };
     let (index, masks, signs) = walsh_layout(&code)?;
     let n = RX_END - RX_BEG;
     let mut voltage = vec![C::default(); CODES * REPEATS * n];
@@ -402,6 +414,18 @@ fn main() -> Result<()> {
     let hybrid = std::env::var_os("SPADE_COHERENT_TRIAL").is_some();
     let remove_repeat_mean = std::env::var_os("SPADE_REMOVE_REPEAT_MEAN").is_some();
     let cross_baud_only = std::env::var_os("SPADE_CROSS_BAUD_ONLY").is_some();
+    let control_code = std::env::var_os("SPADE_TX_OFF_CODE")
+        .map(|path| -> Result<PulseCode> {
+            ensure!(hybrid, "TX-off control requires SPADE_COHERENT_TRIAL");
+            let mut bytes = vec![];
+            BzDecoder::new(fs::File::open(path)?).read_to_end(&mut bytes)?;
+            let dump = mat4::parse(&bytes)?;
+            ensure!(dump.get("d_parbl").context("parameter block")?.real[7] > 0.);
+            let code = captured_code(dump.get("d_raw").context("raw voltage")?);
+            walsh_layout(&code)?;
+            Ok(code)
+        })
+        .transpose()?;
     let mut blank = vec![false; RX_END];
     if let Ok(intervals) = std::env::var("SPADE_RECEIVER_MASK_US") {
         for interval in intervals.split(',') {
@@ -472,6 +496,7 @@ fn main() -> Result<()> {
                     remove_repeat_mean,
                     &blank,
                     cross_baud_only,
+                    control_code.as_ref(),
                 )
                 .with_context(|| p.display().to_string())
             })
