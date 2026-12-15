@@ -163,8 +163,8 @@ fn main() -> Result<()> {
         );
     }
     let palette = |map: rustplotlib::ColorMap| {
-        (0..256)
-            .flat_map(|i| map.sample(f64::from(i) / 255.))
+        (0..128)
+            .flat_map(|i| map.sample(f64::from(i) / 127.))
             .collect::<Vec<_>>()
     };
     fs::write(
