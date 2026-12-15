@@ -162,6 +162,11 @@ fn main() -> Result<()> {
             json!({ "range_km": range[gate], "file": filename, "calibration": calibration_file }),
         );
     }
+    let palette = |map: rustplotlib::ColorMap| {
+        (0..256)
+            .flat_map(|i| map.sample(f64::from(i) / 255.))
+            .collect::<Vec<_>>()
+    };
     fs::write(
         out.join("index.json"),
         serde_json::to_vec(&json!({
@@ -169,7 +174,11 @@ fn main() -> Result<()> {
         "altitude_edges_km": altitude_edges,
             "frequency_mhz": frequency.iter().map(|x| x * 1e-6).collect::<Vec<_>>(),
             "spectra": spectra, "minutes": MINUTES, "nominal_magic_constant": 0.70,
-        "diagnostics": "diagnostics.f32"
+        "diagnostics": "diagnostics.f32",
+        "palettes": {
+            "storm": palette(rustplotlib::ColorMap::storm()),
+            "diverging": palette(rustplotlib::ColorMap::diverging())
+        }
         }))?,
     )?;
     Ok(())
