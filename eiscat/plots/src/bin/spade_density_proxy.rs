@@ -140,12 +140,12 @@ fn main() -> Result<()> {
         fig.labels.push(Label::new(title, left + 40., 16.));
         let mut axes = Axes::new(
             [x[0], x[nt]],
-            [200., 1000.],
+            [200., 2000.],
             "Time (UTC)",
             if k == 0 { "Slant range (km)" } else { "" },
         );
         axes.yticks = if k == 0 {
-            vec![200., 400., 600., 800., 1000.]
+            vec![200., 500., 1000., 1500., 2000.]
         } else {
             vec![]
         };
