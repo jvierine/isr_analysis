@@ -120,6 +120,20 @@ fn add_diagnostics(
     midnight: f64,
     xlim: [f64; 2],
 ) -> Result<()> {
+    let assumed = source.filter(|f| {
+        f.attr_names().is_ok_and(|names| {
+            names
+                .iter()
+                .any(|n| n == "assumed_median_system_temperature_k")
+        })
+    });
+    let assumed = assumed
+        .map(|f| {
+            f.attr("assumed_median_system_temperature_k")?
+                .read_scalar::<f64>()
+        })
+        .transpose()?;
+    let mut estimated = false;
     let mut traces = [vec![], vec![], vec![]];
     if let Some(source) = source {
         for batch in source
@@ -131,6 +145,10 @@ fn add_diagnostics(
             let times = g.dataset("end_unix_s")?.read_raw::<f64>()?;
             let temperature = if g.link_exists("system_temperature_k") {
                 g.dataset("system_temperature_k")?.read_raw::<f64>()?
+            } else if assumed.is_some() && g.link_exists("estimated_system_temperature_k") {
+                estimated = true;
+                g.dataset("estimated_system_temperature_k")?
+                    .read_raw::<f64>()?
             } else {
                 vec![f64::NAN; times.len()]
             };
@@ -195,8 +213,12 @@ fn add_diagnostics(
             .collect(),
     );
     let mut panel = Panel::new(Rect::new(22., 207., 164., 24.), axes);
+    let estimated_label =
+        assumed.map(|k| format!(r"$T_{{sys}}$ estimate (median {:.0} K assumed)", k));
     let names = [
-        if calibrated {
+        if estimated {
+            estimated_label.as_deref().unwrap()
+        } else if calibrated {
             r"$T_{sys}$"
         } else if source.is_some() {
             r"$T_{sys}$ unavailable"
