@@ -121,7 +121,6 @@ fn add_diagnostics(
     xlim: [f64; 2],
 ) -> Result<()> {
     let mut traces = [vec![], vec![], vec![]];
-    let mut nominal = false;
     if let Some(source) = source {
         for batch in source
             .member_names()?
@@ -135,15 +134,14 @@ fn add_diagnostics(
             } else {
                 vec![f64::NAN; times.len()]
             };
-            nominal = !g.link_exists("azimuth_deg") || !g.link_exists("elevation_deg");
-            let angles = if nominal {
-                [vec![74.97; times.len()], vec![89.93; times.len()]]
-            } else {
-                [
-                    g.dataset("azimuth_deg")?.read_raw::<f64>()?,
-                    g.dataset("elevation_deg")?.read_raw::<f64>()?,
-                ]
+            let read_angle = |name| -> Result<Vec<f64>> {
+                if g.link_exists(name) {
+                    Ok(g.dataset(name)?.read_raw::<f64>()?)
+                } else {
+                    Ok(vec![f64::NAN; times.len()])
+                }
             };
+            let angles = [read_angle("azimuth_deg")?, read_angle("elevation_deg")?];
             for (i, time) in times.into_iter().enumerate() {
                 let x = (time - midnight) / 3600.;
                 if x < xlim[0] || x > xlim[1] {
@@ -161,6 +159,10 @@ fn add_diagnostics(
             }
         }
     }
+    let pointing = [
+        stable_angle(&traces[1], true),
+        stable_angle(&traces[2], false),
+    ];
     let calibrated = !traces[0].is_empty();
     let max = 1000.;
     let angle_max = if traces[1].iter().any(|point| point[1] > 100.) {
@@ -170,11 +172,13 @@ fn add_diagnostics(
     };
     let mut axes = Axes::new(xlim, [0., max], "Time (UTC)", r"$T_{sys}$ (K)");
     axes.yticks = vec![0., max / 2., max];
-    axes.secondary_y = Some(SecondaryAxis::new(
-        "Az / El (deg)",
-        vec![0., angle_max / 2., angle_max],
-        |v| v / angle_max * max,
-    )?);
+    if (0..2).any(|i| pointing[i].is_none() && !traces[i + 1].is_empty()) {
+        axes.secondary_y = Some(SecondaryAxis::new(
+            "Az / El (deg)",
+            vec![0., angle_max / 2., angle_max],
+            |v| v / angle_max * max,
+        )?);
+    }
     let interval = if xlim[1] - xlim[0] >= 4. { 180 } else { 5 };
     axes.xticks = (0..=2880)
         .step_by(interval)
@@ -199,14 +203,26 @@ fn add_diagnostics(
         } else {
             "Radar diagnostics unavailable"
         },
-        if nominal { "Az (nominal)" } else { "Az" },
-        if nominal { "El (nominal)" } else { "El" },
+        "Az",
+        "El",
     ];
     for (i, (trace, color)) in traces
         .into_iter()
         .zip(["#047488", "#315cb0", "#b4502c"])
         .enumerate()
     {
+        if i > 0 {
+            if let Some((center, span)) = pointing[i - 1] {
+                let value = format!("{} {:.2}° (span {:.2}°)", names[i], center, span);
+                let mut label = Label::new(value, [0., 116., 168.][i], 202.);
+                label.color = color.into();
+                figure.labels.push(label);
+                continue;
+            }
+            if trace.is_empty() {
+                continue;
+            }
+        }
         let mut start = 0;
         for end in 1..=trace.len() {
             if end != trace.len() && trace[end][0] - trace[end - 1][0] < 1. / 60. {
@@ -227,4 +243,32 @@ fn add_diagnostics(
     }
     figure.panels.push(panel);
     Ok(())
+}
+
+fn stable_angle(trace: &[[f64; 2]], circular: bool) -> Option<(f64, f64)> {
+    let reference = trace.first()?[1];
+    let mut values: Vec<_> = trace
+        .iter()
+        .map(|p| {
+            if circular {
+                reference + (p[1] - reference + 180.).rem_euclid(360.) - 180.
+            } else {
+                p[1]
+            }
+        })
+        .collect();
+    values.sort_by(f64::total_cmp);
+    let span = values.last()? - values[0];
+    if span > 0.25 {
+        return None;
+    }
+    let median = values[values.len() / 2];
+    Some((
+        if circular {
+            median.rem_euclid(360.)
+        } else {
+            median
+        },
+        span,
+    ))
 }
