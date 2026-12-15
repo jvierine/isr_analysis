@@ -66,7 +66,7 @@ fn main() -> Result<()> {
     });
     figure.height_mm = 155.;
     figure.labels.push(Label::new(&args[2], 123., 7.));
-    let limits = [[-3.5, -1.5], [0., 4000.], [0., 3000.], [-600., 600.]];
+    let limits = [[-2.8, -1.0], [0., 4000.], [0., 3000.], [-600., 600.]];
     let labels = [
         r"Relative $N_e$ ($\log_{10}$)",
         r"$T_e$ (K)",
@@ -93,7 +93,7 @@ fn main() -> Result<()> {
             if i % 2 == 0 { "Slant range (km)" } else { "" },
         );
         if i >= 2 {
-            let interval = if x[bins] - x[0] >= 4. { 360 } else { 5 };
+            let interval = if x[bins] - x[0] >= 4. { 180 } else { 5 };
             axes.xticks = (0..=2880)
                 .step_by(interval)
                 .map(|v| v as f64 / 60.)
