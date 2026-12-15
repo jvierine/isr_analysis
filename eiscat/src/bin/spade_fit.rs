@@ -1,5 +1,6 @@
 //! Fit conventional beam-park lag profiles with the shared EISCAT/SYISR solver.
 use anyhow::{ensure, Result};
+use chrono::Datelike;
 use hdf5::File;
 use num_complex::Complex64 as C;
 use std::{
@@ -65,7 +66,34 @@ struct Record {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    ensure!(args.len() == 2, "spade_fit DECODED.h5 OUTPUT_DIRECTORY");
+    ensure!(
+        (2..=3).contains(&args.len()),
+        "spade_fit DECODED.h5 OUTPUT_DIRECTORY [MSIS_DAILY_DRIVERS]"
+    );
+    let mut drivers = std::collections::BTreeMap::new();
+    if let Some(path) = args.get(2) {
+        for line in fs::read_to_string(path)?.lines() {
+            let cells: Vec<_> = line.split_whitespace().collect();
+            if cells.is_empty() || cells[0].starts_with('#') {
+                continue;
+            }
+            ensure!(
+                cells.len() == 4,
+                "Expected date, centered F10.7, prior F10.7 and Ap"
+            );
+            let date = chrono::NaiveDate::parse_from_str(cells[0], "%Y-%m-%d")?;
+            let flux = [
+                cells[1].parse::<f64>()?,
+                cells[2].parse::<f64>()?,
+                cells[3].parse::<f64>()?,
+            ];
+            ensure!(
+                flux.iter().all(|f| f.is_finite()) && flux[0] > 0. && flux[1] > 0. && flux[2] >= 0.
+            );
+            drivers.insert(date, flux);
+        }
+    }
+    let msis = (!drivers.is_empty()).then(rmsis::Model::new);
     let rank: usize = std::env::var("OMPI_COMM_WORLD_RANK")
         .unwrap_or_else(|_| "0".into())
         .parse()?;
@@ -146,6 +174,15 @@ fn main() -> Result<()> {
         if rows.len() < MIN_RECORDS {
             continue;
         }
+        let center_time = left + 0.5 * BIN_S;
+        let date = chrono::DateTime::from_timestamp(center_time as i64, 0)
+            .unwrap()
+            .date_naive();
+        let flux = drivers.get(&date);
+        ensure!(
+            msis.is_none() || flux.is_some(),
+            "No MSIS inputs for {date}"
+        );
         let mut data = vec![[f64::NAN; FIELDS]; ranges.len()];
         for (g, &r) in ranges.iter().enumerate() {
             let mut products = vec![];
@@ -201,6 +238,30 @@ fn main() -> Result<()> {
                     *x /= scale;
                 }
             }
+            let mut theory = field[g].clone();
+            let mut temperature = if r < 150. { 400. } else { 1100. };
+            if let (Some(model), Some(a)) = (&msis, flux) {
+                if r < 300. {
+                    let input = rmsis::Input::consistent(
+                        date.ordinal() as i32,
+                        center_time.rem_euclid(86400.),
+                        r,
+                        69.586,
+                        19.227,
+                        a[0],
+                        a[1],
+                        rmsis::MagneticActivity::Daily { ap: a[2] },
+                    );
+                    let neutral = model.gtd7::<f64>(&input);
+                    let collision_rate = 1.63e-16 * neutral.atomic_oxygen
+                        + 2.99e-16 * neutral.molecular_nitrogen
+                        + 4.28e-16 * neutral.molecular_oxygen;
+                    Arc::make_mut(&mut theory).set_ion_neutral_collision_rate(collision_rate)?;
+                    if r < 150. {
+                        temperature = neutral.temperature.max(150.);
+                    }
+                }
+            }
             let pair_count = products.len();
             let problem = Problem {
                 coordinate_priors: vec![],
@@ -212,7 +273,7 @@ fn main() -> Result<()> {
                 background_sigma: 1.,
                 products,
                 cells: vec![Cell {
-                    theory: field[g].clone(),
+                    theory,
                     shape_density_m3: Some(1e11),
                     density_calibration: None,
                     knot_weights: vec![(0, 1.)],
@@ -223,8 +284,8 @@ fn main() -> Result<()> {
             };
             let seed = Node {
                 power_adu2: 1.,
-                ti_k: if r < 150. { 400. } else { 1100. },
-                te_k: if r < 150. { 400. } else { 1600. },
+                ti_k: temperature,
+                te_k: if r < 150. { temperature } else { 1600. },
                 velocity_m_s: 0.,
                 h_fraction: 0.,
                 he_fraction: 0.,
@@ -265,6 +326,11 @@ fn main() -> Result<()> {
         file.new_attr::<u64>()
             .create("record_count")?
             .write_scalar(&(rows.len() as u64))?;
+        if let Some(a) = flux {
+            file.new_dataset_builder()
+                .with_data(a)
+                .create("msis_f107a_f107_ap")?;
+        }
         file.new_dataset_builder()
             .with_data(&ranges)
             .create("slant_range_km")?;
