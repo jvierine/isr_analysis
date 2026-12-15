@@ -31,7 +31,7 @@ def index_records(root):
         for cadence in CADENCES:
             records[cadence, seconds // cadence * cadence].append(str(path))
     if len(days) != 1 or not records:
-        raise ValueError("expected native BELLA records for exactly one UTC day")
+        raise ValueError("expected native EISCAT records for exactly one UTC day")
     return records
 
 
@@ -55,7 +55,8 @@ def fit_window(paths, payload, original_affinity):
         env.pop(option, None)
     for option, path in zip(("EISCAT_INITIAL_PROFILE", "EISCAT_INITIAL_PROFILE_RIGHT"), seeds):
         env[option] = str(path)
-    if env.get("EISCAT_BELLA_ADAPTIVE") == "1":
+    adaptive_bella = env.get("EISCAT_BELLA_ADAPTIVE") == "1"
+    if adaptive_bella or env.get("EISCAT_MULTISCALE_COVARIANCE") == "1":
         for option in ("EISCAT_LAG_COVARIANCE", "EISCAT_ADAPTIVE_TOPSIDE", "EISCAT_VALIDATE_HOLDOUT"):
             env.pop(option, None)
         env["EISCAT_TOPSIDE_GATE_WIDTH_KM"] = "25"
@@ -63,7 +64,8 @@ def fit_window(paths, payload, original_affinity):
             env["EISCAT_LAG_COVARIANCE"] = "estimate"
         elif cadence == 60:
             env["EISCAT_LAG_COVARIANCE"] = "fit"
-            env["EISCAT_ADAPTIVE_TOPSIDE"] = "1"
+            if adaptive_bella:
+                env["EISCAT_ADAPTIVE_TOPSIDE"] = "1"
     env.update(RAYON_NUM_THREADS=str(len(cores)), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
     try:
         os.sched_setaffinity(0, cores)
@@ -127,7 +129,8 @@ def run_scheduler(comm, paths, placements, started):
                 slots[rank] = f"\x1b[32m{markers[cadence]}\x1b[0m"
         mode = "local" if comm is None else "MPI"
         clock = "Total" if final else "Elapsed"
-        lines = [f" BELLA | {mode} | {len(slots)} cores | {clock} {now - started:.2f} s",
+        experiment = os.environ.get("EISCAT_EXPERIMENT_LABEL", "BELLA")
+        lines = [f" {experiment} | {mode} | {len(slots)} cores | {clock} {now - started:.2f} s",
                  f" Assigned {len(slots) - len(free)}/{len(slots)}  C=30m M=9m F=1m .=idle"]
         for i in range(0, len(slots), 32):
             lines.append(f" {i:03}  " + "".join(slots[i:i+32]))

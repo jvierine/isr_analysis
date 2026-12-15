@@ -145,3 +145,25 @@ slant-range bounds. Input samples are capped at 1,338 km slant range.
 The 1-minute stage uses lag correlations from nearby 25 km, 9-minute
 fits, including for wider gates. Wider-gate error estimates use the
 records actually fitted at that width.
+
+BEATA 2.3 UHF uses the versioned `beataT_2.3init.mat` lag layout.
+In the native records the decoded 10-microsecond lag is the sum of 14
+components. The fit uses their individual correlations and their share
+of the response, without counting the aggregate a second time. Set
+`EISCAT_BEATA_SHORT_LAGS=0` for the decoded-only reference fit. The
+broad zero-lag power is exported with its matched receiver background
+subtracted. It is available separately from the local ion-line fit.
+
+The same MPI launcher accepts a BEATA configuration with a single UTC
+day of native records, the BEATA layout and
+`EISCAT_MULTISCALE_COVARIANCE=1`. Set `EISCAT_EXPERIMENT_LABEL=BEATA`
+for the terminal display.
+
+`eiscat-analysis plasma-lines beata23 OUTPUT.h5 RECORDS...` exports
+the native eight range-gate spectra. The Rustplotlib `plasma_lines`
+binary renders their time-frequency overview.
+
+`eiscat-analysis filter-leo-voltage INPUT.mat.bz2 OUTPUT.h5` prepares
+a LEO 2.1 UHF receiver dump with a nominal 100 kHz full-width baseband
+filter. It preserves the 1 MHz sample clock and records the number of
+filter-transient samples at each dump edge.

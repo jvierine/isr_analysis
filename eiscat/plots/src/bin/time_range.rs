@@ -259,9 +259,6 @@ fn fill(
         } else {
             ray_height(center, elevation.to_radians())
         };
-        if !altitude_axis && !(137.5..512.5).contains(&height) {
-            continue;
-        }
         let index = r * nt + slot;
         let Some(i) = altitude.iter().position(|z| match *z {
             80. => (80. ..90.).contains(&height),

@@ -1,5 +1,6 @@
 //! Inspect native EISCAT dumps before selecting an experiment response.
 mod gated;
+mod leo_voltage;
 mod mat4;
 mod plasma_lines;
 
@@ -11,6 +12,9 @@ fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     if env::args().nth(1).as_deref() == Some("plasma-lines") {
         return plasma_lines::run(&args.skip(1).collect::<Vec<_>>());
+    }
+    if env::args().nth(1).as_deref() == Some("filter-leo-voltage") {
+        return leo_voltage::run(&args.skip(1).collect::<Vec<_>>());
     }
     if env::args().nth(1).as_deref() == Some("fit-gates") {
         return gated::run(&args.skip(1).collect::<Vec<_>>());

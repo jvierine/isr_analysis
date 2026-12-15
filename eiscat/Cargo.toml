@@ -14,3 +14,5 @@ rmsis = { git = "https://github.com/jvierine/rmsis", rev = "fc707387617885de749d
 chrono = { version = "0.4", default-features = false }
 rayon = "1"
 nalgebra = "0.33"
+
+rustfft = "6"

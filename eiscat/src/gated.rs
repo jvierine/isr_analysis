@@ -178,11 +178,19 @@ pub fn run(args: &[String]) -> Result<()> {
     let msis = drivers.as_ref().map(|_| rmsis::Model::new());
     let include_decoded_zero =
         expected == 28946 && std::env::var("EISCAT_BELLA_DECODED_ZERO_LAG").as_deref() == Ok("1");
+    let beata = expected == 321319;
+    let include_short_lags =
+        beata && std::env::var("EISCAT_BEATA_SHORT_LAGS").as_deref() != Ok("0");
+    // The BEATA 2.3 decoded 10 us code-1 record is the exact sum of
+    // codes 3 through 16. Use the individual measurements once.
+    const SHORT_COMPONENTS: f64 = 14.;
     let block_groups: Vec<_> = (0..address.len())
         .filter(|&i| {
+            let aggregate_short = include_short_lags && (lag[i] - 10e-6).abs() < 1e-12;
             blocks[i] == block as f64
                 && kind[i] == 115.
-                && code[i] == 1.
+                && ((code[i] == 1. && !aggregate_short)
+                    || (include_short_lags && (3. ..=16.).contains(&code[i])))
                 && (lag[i] > 0.
                     || (include_decoded_zero && lag[i] == 0. && bac.get(i) == Some(&-1.)))
         })
@@ -307,7 +315,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let centers: Vec<_> = bottom
         .iter()
         .copied()
-        .chain((150..=if expected == 28946 { 750 } else { 500 }).step_by(25))
+        .chain((150..=if expected == 28946 { 750 } else { 600 }).step_by(25))
         .collect();
     let results = centers
         .into_par_iter()
@@ -451,6 +459,11 @@ pub fn run(args: &[String]) -> Result<()> {
                     if !sigma.iter().all(|v| v.is_finite() && *v > 0.) {
                         continue;
                     }
+                    let response_share = if include_short_lags && code[g] != 1. {
+                        1. / SHORT_COMPONENTS
+                    } else {
+                        1.
+                    };
                     let kernel: Vec<_> = frequency_nodes
                         .iter()
                         .enumerate()
@@ -461,7 +474,7 @@ pub fn run(args: &[String]) -> Result<()> {
                                 / 2.;
                             let a = C::new(response_r[k], response_i[k]);
                             let b = C::new(response_r[k + 1], response_i[k + 1]);
-                            (a + fraction * (b - a)) * (df / accum[g])
+                            (a + fraction * (b - a)) * (df * response_share / accum[g])
                         })
                         .collect();
                     terms.push(Term {
@@ -814,7 +827,12 @@ pub fn run(args: &[String]) -> Result<()> {
     out.new_attr::<u8>()
         .create("includes_bella_decoded_zero_lag")?
         .write_scalar(&u8::from(include_decoded_zero))?;
-    if include_decoded_zero {
+    if beata {
+        out.new_attr::<u8>()
+            .create("includes_beata_short_lags")?
+            .write_scalar(&u8::from(include_short_lags))?;
+    }
+    if include_decoded_zero || beata {
         for g in (0..address.len()).filter(|&g| {
             blocks[g] == block as f64
                 && kind[g] == 115.
@@ -990,10 +1008,18 @@ pub fn run(args: &[String]) -> Result<()> {
                 .create("adaptive_gate_accepted")?
                 .write_scalar(&u8::from(accepted))?;
         }
+        g.new_dataset_builder()
+            .with_data(&group_ids)
+            .create("lag_group_id")?;
+        g.new_dataset_builder()
+            .with_data(
+                &group_ids
+                    .iter()
+                    .map(|&id| code[id as usize] as u16)
+                    .collect::<Vec<_>>(),
+            )
+            .create("lag_code")?;
         if let Some(correlation) = correlation {
-            g.new_dataset_builder()
-                .with_data(&group_ids)
-                .create("lag_group_id")?;
             g.new_dataset_builder()
                 .with_data(correlation.as_slice())
                 .create("lag_correlation")?;
