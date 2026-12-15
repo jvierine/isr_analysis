@@ -46,7 +46,7 @@ pub fn screened_values(file: &File) -> Result<Vec<[f64; 4]>> {
             let value = data[i];
             let scale = if field == 0 { 1e11 } else { 1. };
             let error = (conditional[field] * scale).max(record[field]);
-            let limit = if field == 3 { 200. } else { 0.5 * value };
+            let limit = if field == 3 { 60. } else { 0.5 * value };
             if conditional[field].is_finite() && error.is_finite() && error <= limit {
                 values[i][field] = if field == 0 { value.log10() } else { value };
             }
