@@ -144,12 +144,31 @@ fn main() -> Result<()> {
     let experiment = std::env::var("EISCAT_REPLAY_EXPERIMENT").unwrap_or_else(|_| "BELLA".into());
     let date = std::env::var("EISCAT_REPLAY_DATE").unwrap_or_else(|_| "2026-12-04".into());
     let beata = experiment == "BEATA";
-    let heights: Vec<_> = if beata {
+    let low_beata = beata
+        && fs::read_dir(root.join("60"))?
+            .filter_map(|entry| entry.ok())
+            .find(|entry| entry.path().extension() == Some("h5".as_ref()))
+            .map(|entry| -> Result<bool> {
+                Ok(hdf5::File::open(entry.path())?
+                    .attr_names()?
+                    .iter()
+                    .any(|name| name == "beata_density_only_below_80_km"))
+            })
+            .transpose()?
+            .unwrap_or(false);
+    let heights: Vec<_> = if low_beata {
+        (5..=13)
+            .map(|i| 10. * i as f64)
+            .chain((0..=19).map(|i| 137.5 + 25. * i as f64))
+            .collect()
+    } else if beata {
         (0..=19).map(|i| 137.5 + 25. * i as f64).collect()
     } else {
         HEIGHTS.to_vec()
     };
-    let height_ticks = if beata {
+    let height_ticks = if low_beata {
+        vec![50., 150., 250., 400., 600.]
+    } else if beata {
         vec![150., 250., 400., 600.]
     } else {
         vec![80., 250., 500., 750.]
@@ -344,7 +363,10 @@ fn main() -> Result<()> {
                 vec![]
             };
             let mut panel = Panel::new(Rect::new(x, y, width, height), axes);
-            let limits = LIMITS[field];
+            let mut limits = LIMITS[field];
+            if low_beata && field == 0 {
+                limits[0] = 8.;
+            }
             let scale = fig.scale(Scale::new(
                 limits,
                 Normalization::Linear,
@@ -366,7 +388,7 @@ fn main() -> Result<()> {
                 scale,
                 LABELS[field],
                 if field == 0 {
-                    vec![9., 10., 11., 12.]
+                    (limits[0] as i32..=12).map(f64::from).collect()
                 } else {
                     vec![limits[0], 0.5 * (limits[0] + limits[1]), limits[1]]
                 },

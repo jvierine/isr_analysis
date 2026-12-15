@@ -181,16 +181,18 @@ pub fn run(args: &[String]) -> Result<()> {
     let beata = expected == 321319;
     let include_short_lags =
         beata && std::env::var("EISCAT_BEATA_SHORT_LAGS").as_deref() != Ok("0");
-    // The BEATA 2.3 decoded 10 us code-1 record is the exact sum of
-    // codes 3 through 16. Use the individual measurements once.
-    const SHORT_COMPONENTS: f64 = 14.;
+    let low_beata = beata && drivers.is_some();
+    // The decoded BEATA 10 us product already sums the fourteen component
+    // correlations at each physical range. Fit the sum once, with its measured
+    // uncertainty and native response, alongside the longer decoded lags.
     let block_groups: Vec<_> = (0..address.len())
         .filter(|&i| {
-            let aggregate_short = include_short_lags && (lag[i] - 10e-6).abs() < 1e-12;
+            let omitted_beata_short =
+                beata && !include_short_lags && (lag[i] - 10e-6).abs() < 1e-12;
             blocks[i] == block as f64
                 && kind[i] == 115.
-                && ((code[i] == 1. && !aggregate_short)
-                    || (include_short_lags && (3. ..=16.).contains(&code[i])))
+                && code[i] == 1.
+                && !omitted_beata_short
                 && (lag[i] > 0.
                     || (include_decoded_zero && lag[i] == 0. && bac.get(i) == Some(&-1.)))
         })
@@ -203,12 +205,12 @@ pub fn run(args: &[String]) -> Result<()> {
         (6371_f64.powi(2) + r * r + 2. * 6371. * r * elevation.to_radians().sin()).sqrt() - 6371.
     };
     let iri = match std::env::var_os("EISCAT_IRI_DRIVER") {
-        Some(driver) => Some(iri_profile(driver, day, &timestamps, low_vhf)?),
+        Some(driver) => Some(iri_profile(driver, day, &timestamps, low_vhf || low_beata)?),
         None => None,
     };
     ensure!(
-        !low_vhf || iri.is_some(),
-        "Low-altitude BELLA fits require IRI ion composition"
+        !(low_vhf || low_beata) || iri.is_some(),
+        "Low-altitude fits require IRI ion composition"
     );
     let covariance_mode = std::env::var("EISCAT_LAG_COVARIANCE").unwrap_or_default();
     ensure!(
@@ -315,7 +317,13 @@ pub fn run(args: &[String]) -> Result<()> {
     // Keep native range geometry separate from altitude.
     let mut rows = Vec::new();
     let mut diagnostics = Vec::new();
-    let bottom: &[i32] = if low_vhf { &[80, 100, 125] } else { &[] };
+    let bottom: &[i32] = if low_vhf {
+        &[80, 100, 125]
+    } else if low_beata {
+        &[55, 65, 75, 85, 95, 105, 115, 125, 135]
+    } else {
+        &[]
+    };
     let centers: Vec<_> = bottom
         .iter()
         .copied()
@@ -324,6 +332,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let results = centers
         .into_par_iter()
         .map(|center| {
+            let density_only = low_beata && center < 80;
             let fit_width = |gate_width: f64| {
                 // Resolve the narrow, collision-dominated 80 km line at any Doppler
                 // shift admitted by the solver. Interpolate the measured complex
@@ -331,11 +340,12 @@ pub fn run(args: &[String]) -> Result<()> {
                 let mut frequency_nodes = Vec::new();
                 for (i, pair) in frequency.windows(2).enumerate() {
                     let width = pair[1] - pair[0];
-                    let splits = if center == 80 && pair[0] < 3400. && pair[1] > -3400. {
-                        (width / 7.5).ceil() as usize
-                    } else {
-                        1
-                    };
+                    let splits =
+                        if (center == 80 || density_only) && pair[0] < 3400. && pair[1] > -3400. {
+                            (width / 7.5).ceil() as usize
+                        } else {
+                            1
+                        };
                     for j in 0..splits {
                         let fraction = j as f64 / splits as f64;
                         frequency_nodes.push((i, fraction, pair[0] + width * fraction));
@@ -360,11 +370,18 @@ pub fn run(args: &[String]) -> Result<()> {
                 let inside = |r: f64, half: f64| {
                     r > 0.
                         && (expected != 28946 || r <= 1338.)
-                        && match center {
-                            80 => (80. ..90.).contains(&altitude(r)),
-                            100 => (90. ..112.5).contains(&altitude(r)),
-                            750 if expected == 28946 => r <= 1338. && altitude(r) >= 750. - half,
-                            _ => (altitude(r) - center as f64).abs() < half,
+                        && if low_beata && center < 150 {
+                            (center as f64 - 5. ..(center as f64 + 5.).min(137.5))
+                                .contains(&altitude(r))
+                        } else {
+                            match center {
+                                80 => (80. ..90.).contains(&altitude(r)),
+                                100 => (90. ..112.5).contains(&altitude(r)),
+                                750 if expected == 28946 => {
+                                    r <= 1338. && altitude(r) >= 750. - half
+                                }
+                                _ => (altitude(r) - center as f64).abs() < half,
+                            }
                         }
                 };
                 for &g in &block_groups {
@@ -463,11 +480,6 @@ pub fn run(args: &[String]) -> Result<()> {
                     if !sigma.iter().all(|v| v.is_finite() && *v > 0.) {
                         continue;
                     }
-                    let response_share = if include_short_lags && code[g] != 1. {
-                        1. / SHORT_COMPONENTS
-                    } else {
-                        1.
-                    };
                     let kernel: Vec<_> = frequency_nodes
                         .iter()
                         .enumerate()
@@ -478,7 +490,7 @@ pub fn run(args: &[String]) -> Result<()> {
                                 / 2.;
                             let a = C::new(response_r[k], response_i[k]);
                             let b = C::new(response_r[k + 1], response_i[k + 1]);
-                            (a + fraction * (b - a)) * (df * response_share / accum[g])
+                            (a + fraction * (b - a)) * (df / accum[g])
                         })
                         .collect();
                     terms.push(Term {
@@ -543,11 +555,15 @@ pub fn run(args: &[String]) -> Result<()> {
                         + 4.28e-16 * neutral.molecular_oxygen;
                     theory.set_ion_neutral_collision_rate(collision_rate)?;
                 }
-                let fractions = match &iri {
-                    Some(profile) => *profile
-                        .get(&center)
-                        .context("IRI omitted a fitted altitude")?,
-                    None => [1., 0., 0., 0., 0., 0.],
+                let fractions = if density_only {
+                    [0., 1., 0., 0., 0., 0.]
+                } else {
+                    match &iri {
+                        Some(profile) => *profile
+                            .get(&center)
+                            .context("IRI omitted a fitted altitude")?,
+                        None => [1., 0., 0., 0., 0., 0.],
+                    }
                 };
                 let heavy = fractions[..4].iter().sum::<f64>();
                 if heavy > 0. {
@@ -587,7 +603,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 } else {
                     [f64::NAN, 1000., 1500., 0.]
                 };
-                let equal_temperatures = (center as f64) < equal_below;
+                let equal_temperatures = !density_only && (center as f64) < equal_below;
                 let seed = Node {
                     power_adu2: if power.is_finite() {
                         (power / if calibrated { 1e11 } else { scale })
@@ -667,13 +683,23 @@ pub fn run(args: &[String]) -> Result<()> {
                 } else {
                     None
                 };
+                let mut fixed = [
+                    (4, fractions[4]),
+                    (5, fractions[5] / (1. - fractions[4]).max(1e-12)),
+                ]
+                .to_vec();
+                if density_only {
+                    let log_neutral_temperature = (neutral_temperature.max(150.) / 1000.).ln();
+                    fixed.extend([
+                        (1, log_neutral_temperature),
+                        (2, log_neutral_temperature),
+                        (3, 0.),
+                    ]);
+                }
                 let fit = problem.solve_whitened(
                     &[seed],
                     100,
-                    &[
-                        (4, fractions[4]),
-                        (5, fractions[5] / (1. - fractions[4]).max(1e-12)),
-                    ],
+                    &fixed,
                     0.005,
                     equal_temperatures,
                     whitening.as_ref(),
@@ -751,9 +777,13 @@ pub fn run(args: &[String]) -> Result<()> {
                     } else {
                         p.power_adu2 * scale
                     },
-                    p.ti_k,
-                    p.te_k,
-                    p.velocity_m_s,
+                    if density_only { f64::NAN } else { p.ti_k },
+                    if density_only { f64::NAN } else { p.te_k },
+                    if density_only {
+                        f64::NAN
+                    } else {
+                        p.velocity_m_s
+                    },
                     fit.reduced_chi_square,
                     fit.active_bounds.iter().filter(|&&i| i < 4).count() as f64,
                 ];
@@ -943,6 +973,11 @@ pub fn run(args: &[String]) -> Result<()> {
         out.new_attr::<f64>()
             .create("antenna_efficiency")?
             .write_scalar(&efficiency)?;
+    }
+    if low_beata {
+        out.new_attr::<u8>()
+            .create("beata_density_only_below_80_km")?
+            .write_scalar(&1)?;
     }
     let columns = [
         "altitude_km",

@@ -70,6 +70,10 @@ fn main() -> Result<()> {
     if low_gates {
         range_edges.splice(..0, [80., 90., 112.5]);
     }
+    let low_beata = first_profile
+        .attr_names()?
+        .iter()
+        .any(|name| name == "beata_density_only_below_80_km");
     let lo = range_edges[0];
     let nr = range_edges.len() - 1;
     let nt = last - first + 1;
@@ -100,7 +104,16 @@ fn main() -> Result<()> {
             (
                 "electron_density_m3",
                 r"$\log_{10} N_e$ (m$^{-3}$)",
-                [if low_gates { 9. } else { 10. }, 12.],
+                [
+                    if low_beata {
+                        8.
+                    } else if low_gates {
+                        9.
+                    } else {
+                        10.
+                    },
+                    12.,
+                ],
             ),
         );
     }
@@ -187,7 +200,11 @@ fn main() -> Result<()> {
         ));
     }
     figure.labels.push(Label::new(
-        "White: missing or rejected fit.",
+        if low_beata {
+            "White: missing or rejected fit. Below 80 km only density is fitted."
+        } else {
+            "White: missing or rejected fit."
+        },
         124.,
         figure.height_mm - 3.,
     ));
@@ -227,6 +244,9 @@ fn fill(
         };
         let index = r * nt + slot;
         let Some(i) = altitude.iter().position(|z| match *z {
+            55. | 65. | 75. | 85. | 95. | 105. | 115. | 125. | 135. if !altitude_axis => {
+                (z - 5. ..(z + 5.).min(137.5)).contains(&height)
+            }
             80. => (80. ..90.).contains(&height),
             100. => (90. ..112.5).contains(&height),
             750. if altitude_axis => (737.5..*edges.last().unwrap()).contains(&height),
