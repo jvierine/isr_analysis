@@ -170,3 +170,40 @@ filter-transient samples at each dump edge.
 It stores a separate transmit-time pickup array when the transmitting
 record shows repeated phase coherence in the first part of the pulse.
 Those samples come from the same ADC stream as the received echoes.
+
+### EISCAT UHF beam park raw voltage
+
+`spade_profiles` reads the compressed MATLAB level-4 LEO beam-park
+voltage records. It builds a transmit replica for each phase code from
+the recorded transmitter pickup. For ion-line data it filters the
+complex voltage to a nominal 100 kHz passband and samples it every 4 µs.
+It uses eight pairs of short matched filters per pulse. Each pair
+provides both mean decoded power and a complex lag. The lag can be
+shorter than the filter window. Both estimators subtract the equivalent
+far-range reference for the same pulse. The outputs are uncalibrated
+voltage moments in slant range.
+
+```sh
+RAYON_NUM_THREADS=48 spade_profiles raw profiles-24us.h5
+RAYON_NUM_THREADS=48 spade_profiles raw profiles-4us.h5 6737 8 1
+spade_compare profiles-4us.h5 paired-10min.h5 paired-10min.png
+```
+
+In the second example, the optional arguments are record count, window
+length in samples, and lag in samples. `spade_compare` applies the same
+record mask to both estimates. It removes strong bursts that cover at
+least 10% of the 650–1400 km gates and computes means and standard
+errors across the retained 12.8 s records in 10-minute bins. A bin
+requires at least ten records. Far-range scores are an empirical
+background check. Residual clutter, correlated records and range
+sidelobes can contribute to both estimators.
+
+To inspect a narrow echo, use the longer replica and search Doppler
+within each individual pulse. The following example searches around
+853 km in one specified raw record. The output includes matched power
+in range and baseband frequency averaged over 0.1 seconds.
+
+```sh
+spade_target target.h5 853 RECORD.mat.bz2
+spade_target_plot target.h5 target.png 'EISCAT UHF · UTC record start time'
+```

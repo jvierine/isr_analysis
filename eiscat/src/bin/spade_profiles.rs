@@ -18,7 +18,8 @@ const IPP: usize = 20_000;
 const PULSES: usize = 640;
 const PERIOD: usize = 128;
 const DECIMATION: usize = 4;
-const SEGMENT: usize = 6;
+const MAX_SEGMENT: usize = 16;
+const DEFAULT_SEGMENT: usize = 6;
 // Exclude transmit rise and fall. These pair starts are at 400–1800 us.
 const STARTS: [usize; 8] = [100, 150, 200, 250, 300, 350, 400, 450];
 const GATE_STEP: usize = 8;
@@ -55,6 +56,7 @@ struct Profile {
     valid_pulses: u32,
     reference: [f64; 3],
     segment_start: usize,
+    detail: Option<Vec<f32>>,
 }
 
 fn lowpass() -> Vec<f32> {
@@ -76,7 +78,14 @@ fn lowpass() -> Vec<f32> {
     taps
 }
 
-fn decode(path: &Path, taps: &[f32], offsets: &[usize]) -> Result<Profile> {
+fn decode(
+    path: &Path,
+    taps: &[f32],
+    offsets: &[usize],
+    segment_length: usize,
+    lag_samples: usize,
+    keep_detail: bool,
+) -> Result<Profile> {
     let mut bytes = Vec::new();
     BzDecoder::new(fs::File::open(path)?).read_to_end(&mut bytes)?;
     let dump = mat4::parse(&bytes)?;
@@ -99,6 +108,7 @@ fn decode(path: &Path, taps: &[f32], offsets: &[usize]) -> Result<Profile> {
         valid_pulses: 0,
         reference: [f64::NAN; 3],
         segment_start: 0,
+        detail: keep_detail.then(|| Vec::with_capacity(PULSES * offsets.len() * 3)),
     };
     if params[7] <= 0. {
         return Ok(result);
@@ -114,26 +124,34 @@ fn decode(path: &Path, taps: &[f32], offsets: &[usize]) -> Result<Profile> {
         C::new(re, im)
     };
     result.segment_start = STARTS[0] * DECIMATION;
-    let mut templates = vec![[[C::default(); 2 * SEGMENT]; STARTS.len()]; PERIOD];
+    let mut templates = vec![[[C::default(); 2 * MAX_SEGMENT]; STARTS.len()]; PERIOD];
     let mut coherence = 0.;
     for (code, pairs) in templates.iter_mut().enumerate() {
         for (&start, waveform) in STARTS.iter().zip(pairs) {
             let mut cross = C::default();
             let mut a = 0.;
             let mut b = 0.;
-            for (j, w) in waveform.iter_mut().enumerate() {
+            let samples: Vec<_> = (0..segment_length + lag_samples)
+                .map(|j| {
+                    (0..PULSES / PERIOD)
+                        .map(|k| filtered(code + k * PERIOD, start + j))
+                        .sum::<C>()
+                })
+                .collect();
+            for j in 0..samples.len() {
                 let i = start + j;
                 let x = filtered(code, i);
                 let y = filtered(code + PERIOD, i);
                 cross += y * x.conj();
                 a += x.norm_sqr();
                 b += y.norm_sqr();
-                *w = (0..PULSES / PERIOD)
-                    .map(|k| filtered(code + k * PERIOD, i))
-                    .sum();
             }
             coherence += (cross.norm() / (a * b).sqrt().max(1e-20)) as f64;
-            for segment in waveform.chunks_exact_mut(SEGMENT) {
+            for (segment, shift) in waveform[..2 * segment_length]
+                .chunks_exact_mut(segment_length)
+                .zip([0, lag_samples])
+            {
+                segment.copy_from_slice(&samples[shift..shift + segment_length]);
                 let norm = segment.iter().map(C::norm_sqr).sum::<f32>().sqrt();
                 if norm > 0. {
                     segment.iter_mut().for_each(|x| *x = x.conj() / norm);
@@ -145,7 +163,8 @@ fn decode(path: &Path, taps: &[f32], offsets: &[usize]) -> Result<Profile> {
     if result.coherence < 0.8 {
         return Ok(result);
     }
-    let length = offsets.last().copied().unwrap() + STARTS[STARTS.len() - 1] + 2 * SEGMENT;
+    let max_shift = offsets.last().copied().unwrap().max(REF_LAST);
+    let length = max_shift + STARTS[STARTS.len() - 1] + lag_samples + segment_length;
     let mut voltage = vec![C::default(); length];
     let mut reference = [0.; 3];
     for pulse in 0..PULSES {
@@ -157,14 +176,14 @@ fn decode(path: &Path, taps: &[f32], offsets: &[usize]) -> Result<Profile> {
             let mut sum = [0.; 3];
             for (&start, template) in STARTS.iter().zip(pairs) {
                 let x = shift + start;
-                let z0: C = voltage[x..x + SEGMENT]
+                let z0: C = voltage[x..x + segment_length]
                     .iter()
                     .zip(template)
                     .map(|(a, b)| a * b)
                     .sum();
-                let z1: C = voltage[x + SEGMENT..x + 2 * SEGMENT]
+                let z1: C = voltage[x + lag_samples..x + lag_samples + segment_length]
                     .iter()
-                    .zip(&template[SEGMENT..])
+                    .zip(&template[segment_length..2 * segment_length])
                     .map(|(a, b)| a * b)
                     .sum();
                 let lag = z1 * z0.conj();
@@ -176,7 +195,7 @@ fn decode(path: &Path, taps: &[f32], offsets: &[usize]) -> Result<Profile> {
         };
         let mut noise = [0.; 3];
         let mut n = 0;
-        for r in (REF_FIRST..REF_LAST).step_by(2 * SEGMENT) {
+        for r in (REF_FIRST..REF_LAST).step_by(2 * segment_length) {
             let sample = estimate(r);
             for i in 0..3 {
                 noise[i] += sample[i];
@@ -189,7 +208,11 @@ fn decode(path: &Path, taps: &[f32], offsets: &[usize]) -> Result<Profile> {
         }
         for (&offset, gate) in offsets.iter().zip(&mut result.gates) {
             let values = estimate(offset);
-            gate.push(std::array::from_fn(|i| values[i] - noise[i]));
+            let corrected = std::array::from_fn(|i| values[i] - noise[i]);
+            gate.push(corrected);
+            if let Some(detail) = &mut result.detail {
+                detail.extend_from_slice(&corrected);
+            }
         }
         result.valid_pulses += 1;
     }
@@ -217,8 +240,8 @@ fn recordings(root: &Path, output: &mut Vec<PathBuf>) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     ensure!(
-        (2..=3).contains(&args.len()),
-        "spade_profiles RAW_DIRECTORY OUTPUT.h5 [COUNT]"
+        (2..=5).contains(&args.len()),
+        "spade_profiles RAW_DIRECTORY OUTPUT.h5 [COUNT] [SEGMENT_SAMPLES] [LAG_SAMPLES]"
     );
     let mut paths = Vec::new();
     recordings(Path::new(&args[0]), &mut paths)?;
@@ -227,10 +250,44 @@ fn main() -> Result<()> {
         paths.truncate(count.to_string_lossy().parse()?);
     }
     ensure!(!paths.is_empty(), "no voltage records");
-    let offsets: Vec<_> = (FIRST..LAST).step_by(GATE_STEP).collect();
+    let segment_length = args
+        .get(3)
+        .map(|s| s.to_string_lossy().parse::<usize>())
+        .transpose()?
+        .unwrap_or(DEFAULT_SEGMENT);
+    ensure!(
+        (2..=MAX_SEGMENT).contains(&segment_length),
+        "invalid segment sample count"
+    );
+    let lag_samples = args
+        .get(4)
+        .map(|s| s.to_string_lossy().parse::<usize>())
+        .transpose()?
+        .unwrap_or(segment_length);
+    ensure!(
+        (1..=segment_length).contains(&lag_samples),
+        "invalid lag sample count"
+    );
+    let distance_per_sample = 299_792_458. / 2e9 * DECIMATION as f64;
+    let detail_range = std::env::var("SPADE_DETAIL_RANGE_KM")
+        .ok()
+        .map(|value| value.parse::<f64>())
+        .transpose()?;
+    if let Some(center) = detail_range {
+        ensure!(
+            (250. ..2400.).contains(&center) && paths.len() <= 8,
+            "pulse detail requires 1–8 files and a 250–2400 km center"
+        );
+    }
+    let offsets: Vec<_> = if let Some(center) = detail_range {
+        let lo = ((center - 40.) / distance_per_sample) as usize;
+        let hi = ((center + 40.) / distance_per_sample) as usize;
+        (lo..=hi).collect()
+    } else {
+        (FIRST..LAST).step_by(GATE_STEP).collect()
+    };
     let taps = lowpass();
     let file = File::create_excl(&args[1])?;
-    let distance_per_sample = 299_792_458. / 2e9 * DECIMATION as f64;
     file.new_dataset_builder()
         .with_data(
             &offsets
@@ -241,8 +298,12 @@ fn main() -> Result<()> {
         .create("slant_range_km")?;
     for (key, value) in [
         ("bandwidth_hz", WIDTH_HZ),
+        (
+            "coherent_window_s",
+            segment_length as f64 * DECIMATION as f64 / 1e6,
+        ),
         ("segment_pairs", STARTS.len() as f64),
-        ("lag_s", SEGMENT as f64 * DECIMATION as f64 / 1e6),
+        ("lag_s", lag_samples as f64 * DECIMATION as f64 / 1e6),
         ("reference_low_km", REF_FIRST as f64 * distance_per_sample),
         ("reference_high_km", REF_LAST as f64 * distance_per_sample),
     ] {
@@ -253,7 +314,17 @@ fn main() -> Result<()> {
     for (i, batch) in chunks.enumerate() {
         let results: Vec<_> = batch
             .par_iter()
-            .map(|p| decode(p, &taps, &offsets).with_context(|| p.display().to_string()))
+            .map(|p| {
+                decode(
+                    p,
+                    &taps,
+                    &offsets,
+                    segment_length,
+                    lag_samples,
+                    detail_range.is_some(),
+                )
+                .with_context(|| p.display().to_string())
+            })
             .collect::<Result<_>>()?;
         let group = file.create_group(&format!("batch_{i:04}"))?;
         for (name, data) in [
@@ -316,6 +387,19 @@ fn main() -> Result<()> {
             .shape((batch.len(), offsets.len()))
             .create("auto_lag_cross_sum")?
             .write_raw(&covariance)?;
+        if detail_range.is_some() {
+            for (j, profile) in results.iter().enumerate() {
+                if profile.valid_pulses > 0 {
+                    if let Some(detail) = &profile.detail {
+                        group
+                            .new_dataset::<f32>()
+                            .shape((PULSES, offsets.len(), 3))
+                            .create(format!("pulse_detail_{j}").as_str())?
+                            .write_raw(detail)?;
+                    }
+                }
+            }
+        }
         file.flush()?;
         eprintln!("{}/{} records", (i * 64 + batch.len()), paths.len());
     }

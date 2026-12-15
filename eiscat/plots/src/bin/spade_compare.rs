@@ -5,7 +5,6 @@ use rustplotlib::*;
 use std::path::Path;
 
 const BIN: f64 = 600.;
-const BINS: usize = 145;
 
 #[derive(Clone, Copy, Default)]
 struct Stats {
@@ -50,7 +49,6 @@ fn main() -> Result<()> {
     let src = File::open(&args[0])?;
     let range = src.dataset("slant_range_km")?.read_raw::<f64>()?;
     let names = ["auto_power", "coherent_lag_real", "coherent_lag_imag"];
-    let mut all = vec![vec![Stats::default(); BINS * range.len()]; names.len()];
     let batches = src
         .member_names()?
         .into_iter()
@@ -62,14 +60,29 @@ fn main() -> Result<()> {
         .dataset("end_unix_s")?
         .read_raw::<f64>()?[0];
     let origin = (start / BIN).floor() * BIN;
+    let last_batch_times = src
+        .group(batches.last().unwrap())?
+        .dataset("end_unix_s")?
+        .read_raw::<f64>()?;
+    let end = *last_batch_times.last().unwrap();
+    let bins = ((end - origin) / BIN).floor() as usize + 1;
+    let mut all = vec![vec![Stats::default(); bins * range.len()]; names.len()];
     let mut accepted = 0;
     let mut total = 0;
     let mut coherence: f64 = 0.;
+    let mut exclusions = Vec::new();
+    let mut rejected = 0;
+    let suspect: Vec<_> = range
+        .iter()
+        .enumerate()
+        .filter_map(|(i, range)| (650. ..1400.).contains(range).then_some(i))
+        .collect();
     for batch in batches {
         let g = src.group(&batch)?;
         let time = g.dataset("end_unix_s")?.read_raw::<f64>()?;
         let pulses = g.dataset("valid_pulses")?.read_raw::<f64>()?;
         let tx = g.dataset("tx_repeat_coherence")?.read_raw::<f64>()?;
+        let reference = g.dataset("auto_power_reference")?.read_raw::<f64>()?;
         let data = names
             .iter()
             .map(|name| g.dataset(&format!("{name}_sum"))?.read_raw::<f64>())
@@ -77,14 +90,25 @@ fn main() -> Result<()> {
         for (i, &timestamp) in time.iter().enumerate() {
             total += 1;
             let bin = ((timestamp - origin) / BIN).floor() as usize;
-            if bin >= BINS || pulses[i] <= 0. {
+            if bin >= bins || pulses[i] <= 0. {
+                continue;
+            }
+            // A narrow echo can cross several gates. Flag only intense enhancements
+            // covering a substantial fraction of the high-range region.
+            let extreme = suspect
+                .iter()
+                .filter(|&&j| data[0][i * range.len() + j] / pulses[i] > 10. * reference[i])
+                .count();
+            if extreme * 10 >= suspect.len() {
+                rejected += 1;
+                exclusions.push(timestamp);
                 continue;
             }
             accepted += 1;
             coherence += tx[i];
             for (j, _) in range.iter().enumerate() {
                 for (group, values) in all.iter_mut().zip(&data) {
-                    group[j * BINS + bin].add(values[i * range.len() + j] / pulses[i]);
+                    group[j * bins + bin].add(values[i * range.len() + j] / pulses[i]);
                 }
             }
         }
@@ -98,6 +122,17 @@ fn main() -> Result<()> {
         .map(|grid| grid.into_iter().map(Stats::summary).collect::<Vec<_>>())
         .collect::<Vec<_>>();
     let output = File::create_excl(&args[1])?;
+    for (key, value) in [
+        ("records_total", total as u64),
+        ("records_retained", accepted as u64),
+        ("minimum_records_per_bin", 10),
+    ] {
+        output.new_attr::<u64>().create(key)?.write_scalar(&value)?;
+    }
+    output
+        .new_dataset_builder()
+        .with_data(&exclusions)
+        .create("broad_transient_excluded_utc_unix_s")?;
     output
         .new_dataset_builder()
         .with_data(&range)
@@ -105,7 +140,7 @@ fn main() -> Result<()> {
     output
         .new_dataset_builder()
         .with_data(
-            &(0..=BINS)
+            &(0..=bins)
                 .map(|i| origin + BIN * i as f64)
                 .collect::<Vec<_>>(),
         )
@@ -117,11 +152,17 @@ fn main() -> Result<()> {
         {
             output
                 .new_dataset::<f64>()
-                .shape((range.len(), BINS))
+                .shape((range.len(), bins))
                 .create(format!("{name}_{quantity}").as_str())?
                 .write_raw(&grid.iter().map(|x| x[i]).collect::<Vec<_>>())?;
         }
     }
+    let lag_us = src.attr("lag_s")?.read_scalar::<f64>()? * 1e6;
+    output
+        .new_attr::<f64>()
+        .create("lag_us")?
+        .write_scalar(&lag_us)?;
+    let lag_title = format!("Coherent {lag_us:.0} µs lag");
     let mut figure = Figure::new(IntendedUse::Custom {
         width_mm: 220.,
         font_pt: 10.,
@@ -138,21 +179,21 @@ fn main() -> Result<()> {
         ColorMap::diverging(),
     )?);
     let offset = origin.rem_euclid(86400.) / 3600.;
-    let time_edges = (0..=BINS)
+    let time_edges = (0..=bins)
         .map(|i| offset + i as f64 * BIN / 3600.)
         .collect::<Vec<_>>();
     let dr = range[1] - range[0];
     let range_edges = (0..=range.len())
         .map(|i| range[0] + (i as f64 - 0.5) * dr)
         .collect::<Vec<_>>();
-    for (row, title) in ["Decoded power", "Coherent 24 µs lag"]
+    for (row, title) in ["Decoded power", lag_title.as_str()]
         .into_iter()
         .enumerate()
     {
         let y = 19. + row as f64 * 55.;
         figure.labels.push(Label::new(title, 109., y - 3.));
         let mut axes = Axes::new(
-            [time_edges[0], time_edges[BINS]],
+            [time_edges[0], time_edges[bins]],
             [175., 1450.],
             if row == 1 {
                 "Hours UTC since 17 September 00:00"
@@ -183,8 +224,28 @@ fn main() -> Result<()> {
     ));
     figure.save(Path::new(&args[2]))?;
     println!(
-        "records {total}, usable transmit {accepted}, mean repeat coherence {:.5}",
+        "records {total}, retained {accepted}, broad transient exclusions {rejected}, mean repeat coherence {:.5}",
         coherence / accepted as f64
+    );
+    let noise_control = 2250. ..2450.;
+    let mut thresholds = [0.; 2];
+    for (method, grid) in summary[..2].iter().enumerate() {
+        let mut scores: Vec<_> = range
+            .iter()
+            .zip(grid.chunks_exact(bins))
+            .filter(|(r, _)| noise_control.contains(*r))
+            .flat_map(|(_, row)| row.iter().map(|x| x[2]))
+            .filter(|x| x.is_finite())
+            .collect();
+        scores.sort_unstable_by(f64::total_cmp);
+        thresholds[method] = scores
+            .get((scores.len().saturating_sub(1) as f64 * 0.95) as usize)
+            .copied()
+            .unwrap_or(f64::NAN);
+    }
+    println!(
+        "2250–2450 km comparison control, empirical p95: {:.2} / {:.2}",
+        thresholds[0], thresholds[1]
     );
     for [lo, hi] in [
         [450., 650.],
@@ -198,7 +259,7 @@ fn main() -> Result<()> {
             .enumerate()
             .filter(|(_, r)| (lo..hi).contains(*r));
         let mut paired: Vec<_> = select
-            .flat_map(|(j, _)| j * BINS..(j + 1) * BINS)
+            .flat_map(|(j, _)| j * bins..(j + 1) * bins)
             .filter_map(|i| {
                 let [a, b] = [summary[0][i][2], summary[1][i][2]];
                 (a.is_finite() && b.is_finite()).then_some([a, b])
@@ -215,7 +276,9 @@ fn main() -> Result<()> {
         let a = paired[n / 2][0];
         paired.sort_by(|x, y| x[1].total_cmp(&y[1]));
         let b = paired[n / 2][1];
-        println!("{lo:.0}–{hi:.0} km: paired {n}, median score {a:.2} / {b:.2}, ≥3 {a3} / {b3}, coherent higher {improved}");
+        let a95 = paired.iter().filter(|x| x[0] > thresholds[0]).count();
+        let b95 = paired.iter().filter(|x| x[1] > thresholds[1]).count();
+        println!("{lo:.0}–{hi:.0} km: paired {n}, median score {a:.2} / {b:.2}, ≥3 {a3} / {b3}, coherent higher {improved}; above comparison threshold {a95} / {b95}");
     }
     Ok(())
 }
