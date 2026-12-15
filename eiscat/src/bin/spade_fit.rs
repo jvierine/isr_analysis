@@ -1,0 +1,300 @@
+//! Fit conventional beam-park lag profiles with the shared EISCAT/SYISR solver.
+use anyhow::{ensure, Result};
+use hdf5::File;
+use num_complex::Complex64 as C;
+use std::{
+    f64::consts::{PI, TAU},
+    fs,
+    path::Path,
+    sync::Arc,
+};
+use syisr_ac::{
+    coupled::{Cell, Node, Problem, Product, Term},
+    theory::Theory,
+};
+
+const RADAR_HZ: f64 = 927.2e6;
+const BIN_S: f64 = 300.;
+const MIN_RECORDS: usize = 8;
+const FIELDS: usize = 10;
+
+fn lag_response(lag: f64, frequency: f64) -> C {
+    let lag_us = (lag * 1e6).round() as i32;
+    let taps: Vec<_> = (-40..=40)
+        .map(|s| {
+            let x = s as f64;
+            let w = if s == 0 {
+                0.1
+            } else {
+                (0.1 * PI * x).sin() / (PI * x)
+            };
+            C::from_polar(1., TAU * frequency * x * 1e-6) * w * (0.54 + 0.46 * (PI * x / 40.).cos())
+        })
+        .collect();
+    let chip = |t: i32, b: i32| -> C {
+        let lo = (30 * b - t + 40).clamp(0, 81) as usize;
+        let hi = (30 * (b + 1) - t + 40).clamp(0, 81) as usize;
+        taps[lo..hi].iter().sum()
+    };
+    let mut sum = C::default();
+    let mut count = 0;
+    for t in [5, 15, 25] {
+        let b = (t + lag_us) / 30;
+        if b == 0 {
+            continue;
+        }
+        count += 1;
+        // Integrate the unresolved range response for the addressed chip pair.
+        for shift in -45..=45 {
+            let x = t - shift;
+            let y = x + lag_us;
+            sum += chip(y, b) * chip(x, 0).conj() + chip(y, 0) * chip(x, b).conj();
+        }
+    }
+    sum * C::from_polar(500. / (30. * f64::from(count)), TAU * frequency * lag)
+}
+
+#[derive(Default)]
+struct Record {
+    time: f64,
+    power: f64,
+    noise: f64,
+    real: Vec<f32>,
+    imag: Vec<f32>,
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    ensure!(args.len() == 2, "spade_fit DECODED.h5 OUTPUT_DIRECTORY");
+    let rank: usize = std::env::var("OMPI_COMM_WORLD_RANK")
+        .unwrap_or_else(|_| "0".into())
+        .parse()?;
+    let ranks: usize = std::env::var("OMPI_COMM_WORLD_SIZE")
+        .unwrap_or_else(|_| "1".into())
+        .parse()?;
+    let output = Path::new(&args[1]);
+    fs::create_dir_all(output)?;
+    let src = File::open(&args[0])?;
+    let ranges = src.dataset("slant_range_km")?.read_raw::<f64>()?;
+    let widths = src.dataset("gate_width_km")?.read_raw::<f64>()?;
+    let lags = src.dataset("lag_s")?.read_raw::<f64>()?;
+    let nc = ranges.len() * lags.len();
+    let mut records = vec![];
+    for batch in src
+        .member_names()?
+        .into_iter()
+        .filter(|s| s.starts_with("batch_"))
+    {
+        let group = src.group(&batch)?;
+        let time = group.dataset("end_unix_s")?.read_raw::<f64>()?;
+        let power = group.dataset("tx_power_w")?.read_raw::<f64>()?;
+        let noise = group.dataset("receiver_power")?.read_raw::<f64>()?;
+        let real = group.dataset("lag_real")?.read_raw::<f32>()?;
+        let imag = group.dataset("lag_imag")?.read_raw::<f32>()?;
+        for (i, &t) in time.iter().enumerate() {
+            if power[i] > 0. && noise[i].is_finite() && noise[i] > 0. {
+                records.push(Record {
+                    time: t,
+                    power: power[i],
+                    noise: noise[i],
+                    real: real[i * nc..(i + 1) * nc].to_vec(),
+                    imag: imag[i * nc..(i + 1) * nc].to_vec(),
+                });
+            }
+        }
+    }
+    ensure!(!records.is_empty());
+    records.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let origin = (records[0].time / BIN_S).floor() * BIN_S;
+    let n = ((records[records.len() - 1].time - origin) / BIN_S) as usize + 1;
+    let start = std::time::Instant::now();
+    let frequency: Vec<_> = (-60..=60).map(|i| i as f64 * 500.).collect();
+    let kernels: Vec<_> = lags
+        .iter()
+        .map(|&tau| {
+            Arc::<[C]>::from(
+                frequency
+                    .iter()
+                    .map(|&f| lag_response(tau, f))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let field: Vec<_> = ranges
+        .iter()
+        .map(|&r| {
+            let [bn, be, bd] = syisr_ac::geomagnetic::igrf14(2023.71, 69.586, 19.227, r)?;
+            let strength = bn.hypot(be).hypot(bd);
+            let k = 2. * TAU * RADAR_HZ / 299_792_458.;
+            let mut theory = Theory::with_lazy_maxwellian(
+                strength,
+                (bd.abs() / strength).asin().to_degrees(),
+                k,
+                500.,
+            )?;
+            theory.f = frequency.clone();
+            let molecules = 1. / (1. + ((r - 170.) / 18.).exp());
+            theory.heavy_ion_fractions = [1. - molecules, 0.7 * molecules, 0.3 * molecules, 0.];
+            Ok(Arc::new(theory))
+        })
+        .collect::<Result<_>>()?;
+    for k in (rank..n).step_by(ranks) {
+        let left = origin + k as f64 * BIN_S;
+        let a = records.partition_point(|r| r.time < left);
+        let b = records.partition_point(|r| r.time < left + BIN_S);
+        let rows = &records[a..b];
+        if rows.len() < MIN_RECORDS {
+            continue;
+        }
+        let mut data = vec![[f64::NAN; FIELDS]; ranges.len()];
+        for (g, &r) in ranges.iter().enumerate() {
+            let mut products = vec![];
+            let mut terms = vec![];
+            let mut shortest_score = f64::NAN;
+            let mut scale = 0_f64;
+            for (l, response) in kernels.iter().enumerate() {
+                let mut values: Vec<_> = rows
+                    .iter()
+                    .filter_map(|row| {
+                        let i = g * lags.len() + l;
+                        let denominator = row.noise * (row.power / 1e6);
+                        let z = C::new(row.real[i] as f64, row.imag[i] as f64) / denominator;
+                        (z.re.is_finite() && z.im.is_finite()).then_some(z)
+                    })
+                    .collect();
+                if values.len() < MIN_RECORDS {
+                    continue;
+                }
+                // Exclude extreme single-dump departures before estimating the lag errors.
+                values.sort_by(|a, b| a.norm_sqr().total_cmp(&b.norm_sqr()));
+                let limit = values[values.len() / 2].norm() * 12.;
+                values.retain(|x| x.norm() <= limit);
+                if values.len() < MIN_RECORDS {
+                    continue;
+                }
+                let count = values.len() as f64;
+                let mean = values.iter().sum::<C>() / count;
+                let var = values.iter().fold([0., 0.], |[a, b], z| {
+                    [a + (z.re - mean.re).powi(2), b + (z.im - mean.im).powi(2)]
+                });
+                let sigma = var.map(|v| (v / (count * (count - 1.))).sqrt().max(1e-12));
+                if products.is_empty() {
+                    shortest_score = mean.re / sigma[0];
+                }
+                scale = scale.max(mean.norm());
+                terms.push(Term {
+                    measurement: products.len(),
+                    reuse: None,
+                    kernel: response.clone(),
+                });
+                products.push(Product {
+                    value: [mean.re, mean.im],
+                    sigma,
+                });
+            }
+            if products.len() < 5 || scale <= 0. || shortest_score < 2.5 {
+                continue;
+            }
+            data[g][9] = shortest_score;
+            for p in &mut products {
+                for x in p.value.iter_mut().chain(p.sigma.iter_mut()) {
+                    *x /= scale;
+                }
+            }
+            let pair_count = products.len();
+            let problem = Problem {
+                coordinate_priors: vec![],
+                frequency_hz: frequency.clone(),
+                radar_frequency_hz: RADAR_HZ,
+                shape_density_m3: 1e11,
+                knot_count: 1,
+                background_basis: vec![C::default(); pair_count],
+                background_sigma: 1.,
+                products,
+                cells: vec![Cell {
+                    theory: field[g].clone(),
+                    shape_density_m3: Some(1e11),
+                    density_calibration: None,
+                    knot_weights: vec![(0, 1.)],
+                    h_knot_weights: None,
+                    composition: None,
+                    terms,
+                }],
+            };
+            let seed = Node {
+                power_adu2: 1.,
+                ti_k: if r < 150. { 400. } else { 1100. },
+                te_k: if r < 150. { 400. } else { 1600. },
+                velocity_m_s: 0.,
+                h_fraction: 0.,
+                he_fraction: 0.,
+                o_fraction: 1.,
+            };
+            let fit = problem.solve_with_temperature_constraint(
+                &[seed],
+                40,
+                &[(4, 0.), (5, 0.)],
+                0.005,
+                r < 150.,
+            )?;
+            let p = &fit.nodes[0];
+            let chi = fit.reduced_chi_square;
+            data[g][4] = chi;
+            if !chi.is_finite() || chi > 8. || fit.active_bounds.iter().any(|&i| i < 4) {
+                continue;
+            }
+            let gain = scale * (r / 300.).powi(2);
+            data[g][..4].copy_from_slice(&[p.power_adu2 * gain, p.te_k, p.ti_k, p.velocity_m_s]);
+            let se = &fit.conditional_standard_error;
+            if se.len() >= 4 {
+                data[g][5..9].copy_from_slice(&[
+                    se[0].unwrap_or(f64::NAN) * gain,
+                    se[2].unwrap_or(f64::NAN),
+                    se[1].unwrap_or(f64::NAN),
+                    se[3].unwrap_or(f64::NAN),
+                ]);
+            }
+        }
+        let file = File::create(output.join(format!("window-{k:04}.h5")))?;
+        file.new_attr::<f64>()
+            .create("utc_start_unix_s")?
+            .write_scalar(&left)?;
+        file.new_attr::<f64>()
+            .create("utc_end_unix_s")?
+            .write_scalar(&(left + BIN_S))?;
+        file.new_attr::<u64>()
+            .create("record_count")?
+            .write_scalar(&(rows.len() as u64))?;
+        file.new_dataset_builder()
+            .with_data(&ranges)
+            .create("slant_range_km")?;
+        file.new_dataset_builder()
+            .with_data(&widths)
+            .create("gate_width_km")?;
+        for (i, key) in [
+            "relative_density",
+            "te_k",
+            "ti_k",
+            "vi_m_s",
+            "reduced_chi_square",
+            "relative_density_se",
+            "te_se_k",
+            "ti_se_k",
+            "vi_se_m_s",
+            "shortest_lag_score",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let column: Vec<_> = data.iter().map(|x| x[i]).collect();
+            file.new_dataset_builder().with_data(&column).create(key)?;
+        }
+        if rank == 0 {
+            eprintln!(
+                "rank {rank}/{ranks} · window {k}/{n} · {:.2} s",
+                start.elapsed().as_secs_f64()
+            );
+        }
+    }
+    Ok(())
+}

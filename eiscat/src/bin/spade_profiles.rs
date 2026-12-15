@@ -23,7 +23,8 @@ const DEFAULT_SEGMENT: usize = 6;
 // Exclude transmit rise and fall. These pair starts are at 400–1800 us.
 const STARTS: [usize; 8] = [100, 150, 200, 250, 300, 350, 400, 450];
 const GATE_STEP: usize = 8;
-const FIRST: usize = 1150 / DECIMATION;
+const FIRST: usize = 133; // 79.75 km at 4 µs sampling.
+const RECEIVE_START: usize = 2320 / DECIMATION;
 const LAST: usize = 17_000 / DECIMATION;
 const REF_FIRST: usize = 12_000 / DECIMATION;
 const REF_LAST: usize = 15_000 / DECIMATION;
@@ -165,16 +166,24 @@ fn decode(
     }
     let max_shift = offsets.last().copied().unwrap().max(REF_LAST);
     let length = max_shift + STARTS[STARTS.len() - 1] + lag_samples + segment_length;
+    let first_pair: Vec<_> = offsets
+        .iter()
+        .map(|&shift| STARTS.partition_point(|&start| shift + start < RECEIVE_START))
+        .collect();
+    let earliest = (offsets[0] + STARTS[first_pair[0]]).min(REF_FIRST + STARTS[0]);
     let mut voltage = vec![C::default(); length];
     let mut reference = [0.; 3];
     for pulse in 0..PULSES {
-        for (i, v) in voltage.iter_mut().enumerate().skip(FIRST + STARTS[0]) {
+        for (i, v) in voltage.iter_mut().enumerate().skip(earliest) {
             *v = filtered(pulse, i);
         }
         let pairs = &templates[pulse % PERIOD];
         let estimate = |shift: usize| {
-            let mut sum = [0.; 3];
-            for (&start, template) in STARTS.iter().zip(pairs) {
+            let mut sums = [[0.; 3]; STARTS.len()];
+            for (i, (&start, template)) in STARTS.iter().zip(pairs).enumerate().rev() {
+                if shift + start < RECEIVE_START || shift + start < earliest {
+                    break;
+                }
                 let x = shift + start;
                 let z0: C = voltage[x..x + segment_length]
                     .iter()
@@ -187,28 +196,34 @@ fn decode(
                     .map(|(a, b)| a * b)
                     .sum();
                 let lag = z1 * z0.conj();
-                sum[0] += 0.5 * (z0.norm_sqr() + z1.norm_sqr());
-                sum[1] += lag.re;
-                sum[2] += lag.im;
+                let next = sums.get(i + 1).copied().unwrap_or([0.; 3]);
+                sums[i] = [
+                    next[0] + 0.5 * (z0.norm_sqr() + z1.norm_sqr()),
+                    next[1] + lag.re,
+                    next[2] + lag.im,
+                ];
             }
-            sum.map(|x| x / STARTS.len() as f32)
+            sums
         };
-        let mut noise = [0.; 3];
+        let mut noise = [[0.; 3]; STARTS.len()];
         let mut n = 0;
         for r in (REF_FIRST..REF_LAST).step_by(2 * segment_length) {
             let sample = estimate(r);
-            for i in 0..3 {
-                noise[i] += sample[i];
+            for (sum, sample) in noise.iter_mut().zip(sample) {
+                for (x, y) in sum.iter_mut().zip(sample) {
+                    *x += y;
+                }
             }
             n += 1;
         }
         for i in 0..3 {
-            noise[i] /= n as f32;
-            reference[i] += f64::from(noise[i]);
+            reference[i] += f64::from(noise[0][i] / (n * STARTS.len()) as f32);
         }
-        for (&offset, gate) in offsets.iter().zip(&mut result.gates) {
-            let values = estimate(offset);
-            let corrected = std::array::from_fn(|i| values[i] - noise[i]);
+        for ((&offset, &first), gate) in offsets.iter().zip(&first_pair).zip(&mut result.gates) {
+            let values = estimate(offset)[first];
+            let corrected = std::array::from_fn(|i| {
+                (values[i] - noise[first][i] / n as f32) / (STARTS.len() - first) as f32
+            });
             gate.push(corrected);
             if let Some(detail) = &mut result.detail {
                 detail.extend_from_slice(&corrected);
@@ -302,7 +317,11 @@ fn main() -> Result<()> {
             "coherent_window_s",
             segment_length as f64 * DECIMATION as f64 / 1e6,
         ),
-        ("segment_pairs", STARTS.len() as f64),
+        ("maximum_segment_pairs", STARTS.len() as f64),
+        (
+            "receive_start_s",
+            RECEIVE_START as f64 * DECIMATION as f64 / 1e6,
+        ),
         ("lag_s", lag_samples as f64 * DECIMATION as f64 / 1e6),
         ("reference_low_km", REF_FIRST as f64 * distance_per_sample),
         ("reference_high_km", REF_LAST as f64 * distance_per_sample),

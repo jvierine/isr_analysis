@@ -198,21 +198,19 @@ fn main() -> Result<()> {
             if row == 1 { "Time (UTC)" } else { "" },
             "Slant range (km)",
         );
-        axes.xticks = (0..=48)
-            .step_by(3)
-            .map(f64::from)
-            .filter(|h| *h >= time_edges[0] && *h <= time_edges[bins])
-            .collect();
+        axes.xticks = if row == 0 {
+            vec![]
+        } else {
+            (0..=48)
+                .step_by(3)
+                .map(f64::from)
+                .filter(|h| *h >= time_edges[0] && *h <= time_edges[bins])
+                .collect()
+        };
         axes.xticklabels = Some(
             axes.xticks
                 .iter()
-                .map(|h| {
-                    if row == 0 {
-                        String::new()
-                    } else {
-                        format!("{:02}:00", *h as u32 % 24)
-                    }
-                })
+                .map(|h| format!("{:02}:00", *h as u32 % 24))
                 .collect(),
         );
         let mut panel = Panel::new(Rect::new(23., y, 172., 47.), axes);

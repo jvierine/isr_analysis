@@ -207,3 +207,27 @@ in range and baseband frequency averaged over 0.1 seconds.
 spade_target target.h5 853 RECORD.mat.bz2
 spade_target_plot target.h5 target.png 'EISCAT UHF · UTC record start time'
 ```
+
+For the standard ISR analysis, `spade_ac` recovers the 128 alternating
+codes from the measured transmit pickup and checks their Walsh
+representation. The 64 transmitted bauds are 30 µs long. The
+decoder uses complex receive lag products at 10–240 µs with the
+orthogonal code-pair weights. The below-baud lags are decoded from
+products that cross a baud boundary. It applies the receiver guard
+before accumulating each gate, and widens gates from about 4.5 km in
+the E region to as much as 75 km on the topside.
+
+```sh
+RAYON_NUM_THREADS=64 spade_ac raw spade-ac-standard-full.h5
+RAYON_NUM_THREADS=1 mpirun -np 128 --bind-to core spade_fit spade-ac-standard-full.h5 standard-fit
+spade_ac_plot spade-ac-standard-full.h5 standard-echo.png 'EISCAT UHF · 17–18 September 2023'
+spade_fit_plot standard-fit standard-plasma.png 'EISCAT UHF · 17–18 September 2023'
+```
+
+`spade_fit` uses the shared EISCAT/SYISR gated ion-line solver with
+the decoder's filter and baud response, five-minute integrations,
+a nominal molecular-to-O+ transition, and a single shared temperature
+below 150 km. Its density proxy includes transmit-power and range
+corrections. Absolute density requires receiver calibration. The
+reported uncertainties are conditional on the model and the
+per-lag weights. Gates that fail the signal or fit checks are NaN.
