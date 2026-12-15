@@ -67,8 +67,8 @@ struct Record {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     ensure!(
-        (2..=3).contains(&args.len()),
-        "spade_fit DECODED.h5 OUTPUT_DIRECTORY [MSIS_DAILY_DRIVERS]"
+        (2..=4).contains(&args.len()),
+        "spade_fit DECODED.h5 OUTPUT_DIRECTORY [MSIS_DAILY_DRIVERS] [CONTAMINATED_RANGES]"
     );
     let mut drivers = std::collections::BTreeMap::new();
     if let Some(path) = args.get(2) {
@@ -94,6 +94,26 @@ fn main() -> Result<()> {
         }
     }
     let msis = (!drivers.is_empty()).then(rmsis::Model::new);
+    let mut flagged_ranges = Vec::new();
+    if let Some(path) = args.get(3) {
+        for line in fs::read_to_string(path)?.lines() {
+            let fields = line
+                .split_whitespace()
+                .take_while(|x| !x.starts_with('#'))
+                .collect::<Vec<_>>();
+            if fields.is_empty() {
+                continue;
+            }
+            ensure!(
+                fields.len() == 2,
+                "Expected contaminated range bounds in km"
+            );
+            let lo = fields[0].parse::<f64>()?;
+            let hi = fields[1].parse::<f64>()?;
+            ensure!(lo.is_finite() && hi.is_finite() && lo < hi);
+            flagged_ranges.push(lo..hi);
+        }
+    }
     let rank: usize = std::env::var("OMPI_COMM_WORLD_RANK")
         .unwrap_or_else(|_| "0".into())
         .parse()?;
@@ -105,6 +125,10 @@ fn main() -> Result<()> {
     let src = File::open(&args[0])?;
     let ranges = src.dataset("slant_range_km")?.read_raw::<f64>()?;
     let widths = src.dataset("gate_width_km")?.read_raw::<f64>()?;
+    let excluded: Vec<_> = ranges
+        .iter()
+        .map(|r| u8::from(flagged_ranges.iter().any(|band| band.contains(r))))
+        .collect();
     let lags = src.dataset("lag_s")?.read_raw::<f64>()?;
     let nc = ranges.len() * lags.len();
     let mut records = vec![];
@@ -185,6 +209,9 @@ fn main() -> Result<()> {
         );
         let mut data = vec![[f64::NAN; FIELDS]; ranges.len()];
         for (g, &r) in ranges.iter().enumerate() {
+            if excluded[g] != 0 {
+                continue;
+            }
             let mut products = vec![];
             let mut terms = vec![];
             let mut shortest_score = f64::NAN;
@@ -337,6 +364,9 @@ fn main() -> Result<()> {
         file.new_dataset_builder()
             .with_data(&widths)
             .create("gate_width_km")?;
+        file.new_dataset_builder()
+            .with_data(&excluded)
+            .create("stationary_artifact_excluded")?;
         for (i, key) in [
             "relative_density",
             "te_k",
