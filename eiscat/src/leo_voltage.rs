@@ -11,6 +11,8 @@ const SAMPLE_HZ: f64 = 1_000_000.;
 const BANDWIDTH_HZ: f64 = 100_000.;
 const SAMPLES_PER_PULSE: usize = 20_000;
 const PULSES_PER_DUMP: usize = 640;
+const CODE_PERIOD_PULSES: usize = 128;
+const TRANSMIT_WINDOW: usize = 3000;
 const TAPS: usize = 161;
 const FFT_LEN: usize = 65_536;
 
@@ -109,5 +111,39 @@ pub fn run(args: &[String]) -> Result<()> {
         .deflate(1)
         .create("receive_voltage_iq")?
         .write_raw(&out)?;
+    // The LEO archive contains one ADC stream. A transmitting dump can
+    // capture the radiated pulse pickup in the beginning of each IPP.
+    // Test phase-repeat coherence using matching codes one cycle apart.
+    let mut coherence = 0.;
+    for pulse in 0..PULSES_PER_DUMP - CODE_PERIOD_PULSES {
+        let a = pulse * SAMPLES_PER_PULSE;
+        let b = a + CODE_PERIOD_PULSES * SAMPLES_PER_PULSE;
+        let mut cross = Complex32::default();
+        let (mut power_a, mut power_b) = (0., 0.);
+        for i in 250..1750 {
+            let x = Complex32::new(raw.real[a + i] as f32, raw.imag[a + i] as f32);
+            let y = Complex32::new(raw.real[b + i] as f32, raw.imag[b + i] as f32);
+            cross += y * x.conj();
+            power_a += x.norm_sqr();
+            power_b += y.norm_sqr();
+        }
+        coherence += f64::from(cross.norm() / (power_a * power_b).sqrt().max(1.));
+    }
+    coherence /= (PULSES_PER_DUMP - CODE_PERIOD_PULSES) as f64;
+    file.new_attr::<f64>()
+        .create("transmit_interval_code_repeat_coherence")?
+        .write_scalar(&coherence)?;
+    if meta[7] > 0. && coherence >= 0.8 {
+        let samples: Vec<_> = out
+            .chunks_exact(SAMPLES_PER_PULSE)
+            .flat_map(|pulse| pulse[..TRANSMIT_WINDOW].iter().copied())
+            .collect();
+        file.new_dataset::<[f32; 2]>()
+            .shape((PULSES_PER_DUMP, TRANSMIT_WINDOW))
+            .chunk((1, TRANSMIT_WINDOW))
+            .deflate(1)
+            .create("measured_transmit_pickup_iq")?
+            .write_raw(&samples)?;
+    }
     Ok(())
 }

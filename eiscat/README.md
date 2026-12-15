@@ -167,3 +167,6 @@ binary renders their time-frequency overview.
 a LEO 2.1 UHF receiver dump with a nominal 100 kHz full-width baseband
 filter. It preserves the 1 MHz sample clock and records the number of
 filter-transient samples at each dump edge.
+It stores a separate transmit-time pickup array when the transmitting
+record shows repeated phase coherence in the first part of the pulse.
+Those samples come from the same ADC stream as the received echoes.

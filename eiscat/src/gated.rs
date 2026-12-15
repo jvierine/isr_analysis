@@ -237,13 +237,17 @@ pub fn run(args: &[String]) -> Result<()> {
     {
         let profile = File::open(path)?;
         ensure!(
-            profile.dataset("utc_ymd")?.read_raw::<f64>()? == *date.as_ref().unwrap()
-                && profile
-                    .dataset("azimuth_elevation_deg")?
-                    .read_raw::<f64>()?
-                    == [azimuth, elevation],
-            "Initial profile date or beam differs from the fit"
+            profile.dataset("utc_ymd")?.read_raw::<f64>()? == *date.as_ref().unwrap(),
+            "Initial profile date differs from the fit"
         );
+        let pointing = profile
+            .dataset("azimuth_elevation_deg")?
+            .read_raw::<f64>()?;
+        ensure!(pointing.len() == 2, "Invalid seed pointing");
+        let az_difference = (pointing[0] - azimuth + 180.).rem_euclid(360.) - 180.;
+        if az_difference.abs() >= 0.1 || (pointing[1] - elevation).abs() >= 0.1 {
+            continue;
+        }
         let read = |name| profile.dataset(name)?.read_raw::<f64>();
         let heights = read("altitude_km")?;
         let ti = read("ion_temperature_k")?;
