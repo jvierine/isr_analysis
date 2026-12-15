@@ -102,6 +102,11 @@ fn main() -> Result<()> {
             if i == 0 { "" } else { "Time (UTC)" },
             "Slant range (km)",
         );
+        axes.yticks = if i == 0 {
+            vec![80., 200., 300., 400., 500., 650.]
+        } else {
+            vec![650., 1000., 1500., 2000.]
+        };
         let interval = if x[count] - x[0] >= 4. { 180 } else { 5 };
         axes.xticks = (0..=2880)
             .step_by(interval)

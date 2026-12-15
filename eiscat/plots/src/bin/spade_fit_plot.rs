@@ -92,6 +92,10 @@ fn main() -> Result<()> {
             if i >= 2 { "Time (UTC)" } else { "" },
             if i % 2 == 0 { "Slant range (km)" } else { "" },
         );
+        axes.yticks = [80., 200., 400., 600., 1000., 1500., 2000.]
+            .into_iter()
+            .filter(|r| *r <= top)
+            .collect();
         if i >= 2 {
             let interval = if x[bins] - x[0] >= 4. { 180 } else { 5 };
             axes.xticks = (0..=2880)
